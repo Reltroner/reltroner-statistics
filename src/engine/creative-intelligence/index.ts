@@ -15,21 +15,40 @@ import type { CreativeArtifact } from '../../domain/creative.ts';
 import type { QaCheck } from '../qa.ts';
 import type { SourceSnapshot } from '../comparator.ts';
 import { canonicalJson } from '../canonical.ts';
-import { verifyPassage } from '../evidence.ts';
+import { verifyJsonCitation, verifyPassage } from '../evidence.ts';
 import { sha256Hex } from '../git-objects.ts';
 import { extractNarrativeKnowledge } from './extractor.ts';
-import { runNarrativeAudit } from './audit-engine.ts';
+import { classifyPreFoundationEventRole, runNarrativeAudit } from './audit-engine.ts';
+import {
+  compareComparableFacts,
+  extractNccmFacts,
+  runFactConsistencyAudit,
+  type ComparableFact,
+  type FactComparisonOutcome,
+  type FactComparisonResult,
+  type FactConsistencyAuditOutput,
+  type FactExtractionCoverage,
+  type FactPredicate,
+} from './fact-consistency.ts';
 import { discoverCreativeOpportunities } from './opportunity-engine.ts';
 import { buildRefactoringPlans } from './refactor-engine.ts';
 import { buildRemodelingScenarios, buildSeedProposals, simulateNarrativeImpact } from './remodel-engine.ts';
 import { getAiAdapterStatus, generateDeterministicIdeation } from './ai-adapter.ts';
 
-/** 2.0.0: citations are resolved from pinned blobs; name co-occurrence yields candidate links only. */
-export const CREATIVE_RULES_VERSION = '2.0.0';
+/**
+ * 2.0.0: citations are resolved from pinned blobs; name co-occurrence yields candidate links only.
+ * 2.1.0: Phase D.1 generalized cross-document fact consistency checks, pre-foundation temporal semantics,
+ *        RVD foundation conflict fix, and strict JSON pointer + claimed value evidence verification.
+ */
+export const CREATIVE_RULES_VERSION = '2.1.0';
 
 export {
   extractNarrativeKnowledge,
   runNarrativeAudit,
+  classifyPreFoundationEventRole,
+  compareComparableFacts,
+  extractNccmFacts,
+  runFactConsistencyAudit,
   discoverCreativeOpportunities,
   buildRefactoringPlans,
   buildRemodelingScenarios,
@@ -38,9 +57,29 @@ export {
   getAiAdapterStatus,
   generateDeterministicIdeation,
 };
+export type {
+  ComparableFact,
+  FactComparisonOutcome,
+  FactComparisonResult,
+  FactConsistencyAuditOutput,
+  FactExtractionCoverage,
+  FactPredicate,
+};
 
 export interface EvidenceViolation {
-  code: 'SOURCE_MISSING' | 'BLOB_MISMATCH' | 'LINE_OUT_OF_RANGE' | 'QUOTE_NOT_AT_LINE' | 'COMMIT_MISMATCH' | 'JSON_LINE_QUOTE' | 'DANGLING_REFERENCE' | 'AUTHORITY_PROMOTION' | 'UNSUPPORTED_VERIFIED_LINK';
+  code:
+    | 'SOURCE_MISSING'
+    | 'BLOB_MISMATCH'
+    | 'LINE_OUT_OF_RANGE'
+    | 'QUOTE_NOT_AT_LINE'
+    | 'COMMIT_MISMATCH'
+    | 'JSON_LINE_QUOTE'
+    | 'JSON_POINTER_UNRESOLVED'
+    | 'JSON_VALUE_MISMATCH'
+    | 'MISSING_COUNTERCLAIM_EVIDENCE'
+    | 'DANGLING_REFERENCE'
+    | 'AUTHORITY_PROMOTION'
+    | 'UNSUPPORTED_VERIFIED_LINK';
   where: string;
   detail: string;
 }
@@ -69,18 +108,26 @@ export async function verifyCreativeEvidence(
   const known = new Set([...creative.entities.map((e) => e.id), ...graph.nodes.map((n) => n.id), ...stats.entities.map((e) => e.id)]);
   const sideOfCommit = (sha: string) => (sha === production.identity.commit_sha ? 'production' : sha === remodeling.identity.commit_sha ? 'remodeling' : null);
 
-  const citation = async (where: string, ref: { side: 'production' | 'remodeling' | null; commit_sha: string; path: string; blob_sha: string | null; line: number | null; quote: string }) => {
+  const citation = async (where: string, ref: { side: 'production' | 'remodeling' | null; commit_sha: string; path: string; blob_sha: string | null; line: number | null; locator?: string | null; quote: string }) => {
     citations++;
     const side = ref.side ?? sideOfCommit(ref.commit_sha);
     if (!side || ref.commit_sha !== (side === 'production' ? production : remodeling).identity.commit_sha) {
       violations.push({ code: 'COMMIT_MISMATCH', where, detail: `${ref.path}: commit ${ref.commit_sha.slice(0, 12)} is not the pinned ${side ?? 'source'} commit` });
       return;
     }
-    if (ref.path.endsWith('.json') && ref.line !== null) {
-      violations.push({ code: 'JSON_LINE_QUOTE', where, detail: `${ref.path}: a dataset value is cited by pointer and cannot quote line ${ref.line}` });
+    const snap = side === 'production' ? production : remodeling;
+    if (ref.path.endsWith('.json')) {
+      const check = await verifyJsonCitation(snap, ref);
+      if (check !== 'VERIFIED') {
+        violations.push({
+          code: check,
+          where,
+          detail: `${ref.path}${ref.locator ? ` (${ref.locator})` : ''}${ref.line !== null ? `:${ref.line}` : ''} “${ref.quote.slice(0, 80)}”`,
+        });
+      }
       return;
     }
-    const check = await verifyPassage(side === 'production' ? production : remodeling, ref);
+    const check = await verifyPassage(snap, ref);
     if (check !== 'VERIFIED') violations.push({ code: check, where, detail: `${ref.path}${ref.line ? `:${ref.line}` : ''} “${ref.quote.slice(0, 80)}”` });
   };
   const reference = (where: string, ids: readonly string[]) => {
@@ -92,7 +139,7 @@ export async function verifyCreativeEvidence(
   const side = (s: 'production' | 'remodeling' | 'both') => (s === 'remodeling' ? 'remodeling' : 'production');
 
   for (const e of creative.entities) {
-    await citation(`entity ${e.id}`, { side: side(e.source_side), commit_sha: e.commit_sha, path: e.source_path, blob_sha: e.blob_sha, line: e.evidence_line, quote: e.evidence_quote });
+    await citation(`entity ${e.id}`, { side: side(e.source_side), commit_sha: e.commit_sha, path: e.source_path, blob_sha: e.blob_sha, line: e.evidence_line, locator: e.evidence_locator, quote: e.evidence_quote });
     if (e.source_side === 'remodeling' && (e.canon_status === 'CANON_OBSERVED' || e.canon_status === 'CANON_DERIVED')) violations.push({ code: 'AUTHORITY_PROMOTION', where: `entity ${e.id}`, detail: 'A remodeling-only entity carries a canon status' });
   }
   const entityIds = new Set(creative.entities.map((e) => e.id));
@@ -105,7 +152,10 @@ export async function verifyCreativeEvidence(
   }
   for (const f of creative.audit_findings) {
     if (f.synthetic) continue;
-    for (const [i, p] of f.passages.entries()) await citation(`finding ${f.id} passage ${i}`, { side: p.side, commit_sha: p.commit_sha, path: p.path, blob_sha: p.blob_sha, line: p.line, quote: p.quote });
+    if (f.classification === 'VERIFIED_CONTRADICTION' && /^Conflicting\s/i.test(f.title) && f.passages.length < 2) {
+      violations.push({ code: 'MISSING_COUNTERCLAIM_EVIDENCE', where: `finding ${f.id}`, detail: 'A verified cross-claim contradiction must cite independently resolvable evidence for both claims' });
+    }
+    for (const [i, p] of f.passages.entries()) await citation(`finding ${f.id} passage ${i}`, { side: p.side, commit_sha: p.commit_sha, path: p.path, blob_sha: p.blob_sha, line: p.line, locator: p.locator, quote: p.quote });
     reference(`finding ${f.id}`, f.affected_entities);
   }
   for (const o of creative.opportunities) {

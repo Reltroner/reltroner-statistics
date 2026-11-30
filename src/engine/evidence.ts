@@ -20,6 +20,7 @@ export interface Passage {
 export const MAX_QUOTE_CHARS = 480;
 const decoder = new TextDecoder();
 const cache = new WeakMap<SourceSnapshot, Map<string, Promise<string[] | null>>>();
+const jsonCache = new WeakMap<SourceSnapshot, Map<string, Promise<{ ok: true; value: unknown } | { ok: false }>>>();
 
 /** Markdown line reduced to its reading text: emphasis, links, images and heading or quote markers removed. */
 export function plainText(raw: string): string {
@@ -80,6 +81,231 @@ export async function findPassage(snapshot: SourceSnapshot, path: string, patter
 }
 
 export type PassageCheck = 'VERIFIED' | 'SOURCE_MISSING' | 'BLOB_MISMATCH' | 'LINE_OUT_OF_RANGE' | 'QUOTE_NOT_AT_LINE';
+export type JsonCitationCheck = 'VERIFIED' | 'SOURCE_MISSING' | 'BLOB_MISMATCH' | 'JSON_LINE_QUOTE' | 'JSON_POINTER_UNRESOLVED' | 'JSON_VALUE_MISMATCH';
+
+/** Parsed JSON blob from a pinned snapshot, cached per snapshot and path. */
+export function readJsonBlob(snapshot: SourceSnapshot, path: string): Promise<{ ok: true; value: unknown } | { ok: false }> {
+  let perSnapshot = jsonCache.get(snapshot);
+  if (!perSnapshot) jsonCache.set(snapshot, (perSnapshot = new Map()));
+  let pending = perSnapshot.get(path);
+  if (!pending) {
+    const entry = snapshot.entries.get(path);
+    pending = entry && entry.type === 'blob'
+      ? snapshot.readBlob(entry.sha).then((bytes) => {
+          try { return { ok: true as const, value: JSON.parse(decoder.decode(bytes)) as unknown }; }
+          catch { return { ok: false as const }; }
+        })
+      : Promise.resolve({ ok: false as const });
+    perSnapshot.set(path, pending);
+  }
+  return pending;
+}
+
+export type JsonPointerResult =
+  | { found: true; value: unknown; wildcard?: boolean }
+  | { found: false; reason: string };
+
+function splitDottedLocator(locator: string): string[] {
+  const parts: string[] = [];
+  let cur = '';
+  let depth = 0;
+  for (let i = 0; i < locator.length; i++) {
+    const ch = locator[i]!;
+    if (ch === '[') { depth++; cur += ch; }
+    else if (ch === ']') { depth = Math.max(0, depth - 1); cur += ch; }
+    else if (ch === '.' && depth === 0) { if (cur) parts.push(cur); cur = ''; }
+    else { cur += ch; }
+  }
+  if (cur) parts.push(cur);
+  return parts;
+}
+
+/**
+ * Deterministic JSON pointer resolver supporting RFC 6901 (`/a/b/0`) and the repository's
+ * dotted + named-record selector syntax (`countries_14[Reltronland].population_billion`,
+ * `historical_foundations.ordered_core[Reltronland].bac`, `provenance.previous_source`).
+ */
+export function resolveJsonPointer(doc: unknown, rawLocator: string): JsonPointerResult {
+  const locator = rawLocator.trim();
+  if (!locator) return { found: false, reason: 'Empty JSON locator' };
+
+  // RFC 6901 JSON Pointer
+  if (locator.startsWith('/')) {
+    const segs = locator.slice(1).split('/').map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~'));
+    let cur: unknown = doc;
+    for (const seg of segs) {
+      if (Array.isArray(cur)) {
+        if (!/^(?:0|[1-9]\d*)$/.test(seg)) return { found: false, reason: `Non-numeric array index "${seg}" in ${locator}` };
+        const idx = Number(seg);
+        if (idx < 0 || idx >= cur.length) return { found: false, reason: `Array index ${idx} out of bounds in ${locator}` };
+        cur = cur[idx];
+      } else if (cur && typeof cur === 'object' && Object.prototype.hasOwnProperty.call(cur, seg)) {
+        cur = (cur as Record<string, unknown>)[seg];
+      } else {
+        return { found: false, reason: `Missing property "${seg}" in ${locator}` };
+      }
+    }
+    return { found: true, value: cur };
+  }
+
+  // Wildcard QA pointer validation (e.g. countries_14[*].gdp_planet_share, countries_*[*].sdi).
+  if (locator.includes('[*]') || locator.includes('countries_*')) {
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { found: false, reason: `Root is not an object for ${locator}` };
+    const root = doc as Record<string, unknown>;
+    const first = splitDottedLocator(locator)[0] ?? '';
+    const collName = first.replace(/\[.*$/, '');
+    if (collName === 'countries_*') {
+      return Array.isArray(root.countries_14) || Array.isArray(root.countries_5)
+        ? { found: true, value: undefined, wildcard: true }
+        : { found: false, reason: `No country collections found for ${locator}` };
+    }
+    return Array.isArray(root[collName])
+      ? { found: true, value: undefined, wildcard: true }
+      : { found: false, reason: `Missing array "${collName}" for ${locator}` };
+  }
+
+  const segments = splitDottedLocator(locator);
+  let cur: unknown = doc;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i]!;
+    const bracket = /^([^\[\]]+)\[([^\]]+)\]$/.exec(seg);
+    if (bracket) {
+      const prop = bracket[1]!;
+      const selector = bracket[2]!;
+      if (!cur || typeof cur !== 'object' || Array.isArray(cur)) {
+        return { found: false, reason: `Cannot access "${prop}" on non-object in ${locator}` };
+      }
+      const rec = cur as Record<string, unknown>;
+      let arr: unknown[] | null = null;
+      if (Array.isArray(rec[prop])) {
+        arr = rec[prop] as unknown[];
+      } else if (i === 0 && prop === 'countries' && (Array.isArray(rec.countries_14) || Array.isArray(rec.countries_5))) {
+        // Backwards-compatible alias for legacy entity locators `countries[Name]` across countries_14 + countries_5.
+        arr = [...(Array.isArray(rec.countries_14) ? rec.countries_14 : []), ...(Array.isArray(rec.countries_5) ? rec.countries_5 : [])];
+      }
+      if (!arr) return { found: false, reason: `Property "${prop}" is not an array in ${locator}` };
+      if (/^(?:0|[1-9]\d*)$/.test(selector)) {
+        const idx = Number(selector);
+        if (idx < 0 || idx >= arr.length) return { found: false, reason: `Array index ${idx} out of bounds in ${locator}` };
+        cur = arr[idx];
+      } else {
+        const match = arr.find((item) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+          const obj = item as Record<string, unknown>;
+          return obj.name === selector || obj.code === selector || obj.id === selector;
+        });
+        if (match === undefined) return { found: false, reason: `Selector "${selector}" not found in "${prop}" (${locator})` };
+        cur = match;
+      }
+    } else if (cur && typeof cur === 'object' && !Array.isArray(cur) && Object.prototype.hasOwnProperty.call(cur, seg)) {
+      cur = (cur as Record<string, unknown>)[seg];
+    } else {
+      return { found: false, reason: `Missing property "${seg}" in ${locator}` };
+    }
+  }
+  return { found: true, value: cur };
+}
+
+function numbersClose(a: number, b: number): boolean {
+  return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
+}
+
+function verifyClaimedJsonValue(locator: string, resolved: unknown, quote: string): boolean {
+  // 1. Named pair list against historical_foundations.ordered_core (e.g. "Reltronland=1125 BAC, Depcutland=1121 BAC")
+  if (locator === 'historical_foundations.ordered_core' && Array.isArray(resolved)) {
+    const pairs = [...quote.matchAll(/\b([A-Za-z][A-Za-z0-9 -]*?)\s*=\s*(\d{1,5})\s*BAC\b/g)];
+    if (pairs.length > 0) {
+      return pairs.every((m) => {
+        const name = m[1]!.trim();
+        const year = Number(m[2]);
+        const row = resolved.find((r) => r && typeof r === 'object' && (r as Record<string, unknown>).name === name) as Record<string, unknown> | undefined;
+        return !!row && typeof row.bac === 'number' && row.bac === year;
+      });
+    }
+    return true;
+  }
+
+  // 2. Pipe-separated string list (e.g. canon_ratification.unknowns_remain_unknown)
+  if (Array.isArray(resolved) && resolved.every((x) => typeof x === 'string') && quote.includes(' | ')) {
+    const items = quote.split(' | ').map((s) => s.trim()).filter(Boolean);
+    return items.length > 0 && items.every((item) => (resolved as string[]).includes(item));
+  }
+
+  // 3. Explicit `<locator> = <claimed>` or `<locator>: <claimed>` (or `<locator>: <label>, <claimed>`) or `source="<claimed>"`
+  let rhs: string | null = null;
+  const trimmed = quote.trim();
+  if (trimmed.startsWith(`${locator} = `)) rhs = trimmed.slice(locator.length + 3).trim();
+  else if (trimmed.startsWith(`${locator}: `)) {
+    const afterColon = trimmed.slice(locator.length + 2).trim();
+    rhs = afterColon.includes(', ') ? afterColon.slice(afterColon.lastIndexOf(', ') + 2).trim() : afterColon;
+  } else {
+    const eqMatch = /^[^\s=]+\s*=\s*(.+)$/.exec(trimmed);
+    if (eqMatch && (trimmed.startsWith(`${locator}`) || /^source\s*=/.test(trimmed))) rhs = eqMatch[1]!.trim();
+  }
+  if (rhs === null) return true;
+
+  if (resolved === null) {
+    return /^(?:null|unassigned|unknown|not assigned)\b/i.test(rhs);
+  }
+  if (typeof resolved === 'number') {
+    const numMatch = /^(-?\d[\d,]*(?:\.\d+)?(?:e[+-]?\d+)?)/i.exec(rhs);
+    if (!numMatch) return false;
+    const claimed = Number(numMatch[1]!.replace(/,/g, ''));
+    return numbersClose(claimed, resolved);
+  }
+  if (typeof resolved === 'string') {
+    const unwrapped = rhs.startsWith('"') && rhs.endsWith('"') ? rhs.slice(1, -1) : rhs;
+    return unwrapped === resolved;
+  }
+  if (typeof resolved === 'boolean') {
+    return rhs.toLowerCase().startsWith(String(resolved));
+  }
+  if (Array.isArray(resolved) && resolved.length === 2 && resolved.every((x) => typeof x === 'number' && Number.isInteger(x))) {
+    const intervalMatch = /^(\d{1,5})\s*[–-]\s*(\d{1,5})\b/.exec(rhs);
+    if (!intervalMatch) return false;
+    const a = Number(intervalMatch[1]);
+    const b = Number(intervalMatch[2]);
+    return Math.max(a, b) === Math.max(resolved[0] as number, resolved[1] as number)
+      && Math.min(a, b) === Math.min(resolved[0] as number, resolved[1] as number);
+  }
+  return true;
+}
+
+/**
+ * Re-check a structured JSON citation: blob identity, no prose line number, resolvable JSON pointer
+ * and parity between any claimed structured value and the resolved value in the pinned JSON blob.
+ */
+export async function verifyJsonCitation(
+  snapshot: SourceSnapshot,
+  ref: { path: string; blob_sha: string | null; line: number | null; locator?: string | null; quote: string },
+): Promise<JsonCitationCheck> {
+  const entry = snapshot.entries.get(ref.path);
+  if (!entry || entry.type !== 'blob') return 'SOURCE_MISSING';
+  if (ref.blob_sha !== entry.sha) return 'BLOB_MISMATCH';
+  if (ref.line !== null) return 'JSON_LINE_QUOTE';
+
+  const parsed = await readJsonBlob(snapshot, ref.path);
+  if (!parsed.ok) return 'JSON_POINTER_UNRESOLVED';
+
+  // Whole-document reference (e.g. refactoring_plans affected_documents where quote === path).
+  if (!ref.locator && ref.quote.trim() === ref.path) return 'VERIFIED';
+
+  let locator = ref.locator?.trim() || '';
+  if (!locator) {
+    const eqPrefix = /^([A-Za-z_][A-Za-z0-9_.*\[\]-]*(?:\.[A-Za-z0-9_.*\[\]-]+)*|\/[^\s=]+)\s*=/.exec(ref.quote.trim());
+    const colonPrefix = /^([A-Za-z_][A-Za-z0-9_.*\[\]-]+(?:\.[A-Za-z0-9_.*\[\]-]+)+):\s/.exec(ref.quote.trim());
+    locator = eqPrefix?.[1] ?? colonPrefix?.[1] ?? '';
+  }
+  if (!locator) return 'VERIFIED';
+
+  // QA check IDs (e.g. QA-POPULATION-TOTAL) or bare path references have no JSON path to traverse.
+  if (locator === ref.path || /^QA-[A-Z0-9-]+$/.test(locator)) return 'VERIFIED';
+
+  const resolved = resolveJsonPointer(parsed.value, locator);
+  if (!resolved.found) return 'JSON_POINTER_UNRESOLVED';
+  if (resolved.wildcard) return 'VERIFIED';
+  return verifyClaimedJsonValue(locator, resolved.value, ref.quote) ? 'VERIFIED' : 'JSON_VALUE_MISMATCH';
+}
 
 /** Re-check a stored citation: same blob, existing line, and the quote occurs in that line's text. */
 export async function verifyPassage(

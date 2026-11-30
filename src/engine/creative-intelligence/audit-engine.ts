@@ -31,9 +31,28 @@ import type { SourceSnapshot } from '../comparator.ts';
 import { codeUnitCompare } from '../canonical.ts';
 import { findPassage } from '../evidence.ts';
 import { sha256Hex } from '../git-objects.ts';
+import { runFactConsistencyAudit } from './fact-consistency.ts';
 
 function findingId(category: NarrativeAuditCategory, classification: NarrativeFindingClassification, key: string): string {
   return `NAF-${sha256Hex(`${category}|${classification}|${key}`).slice(0, 12).toUpperCase()}`;
+}
+
+export type PreFoundationEventRole = 'PRE_FOUNDATION_ANCESTRAL' | 'SOVEREIGN_STATE_ACTION' | 'UNCERTAIN';
+
+/**
+ * Classifies an event dated earlier than a country's sovereign foundation using explicit
+ * source-backed role semantics so pre-foundation ancestral history, predecessor institutions,
+ * colonial waves and custodial eras are never falsely flagged as verified contradictions.
+ */
+export function classifyPreFoundationEventRole(evt: { label: string; note: string | null }): PreFoundationEventRole {
+  const text = `${evt.label} ${evt.note ?? ''}`;
+  if (/\b(?:ancestral|predecessor|precursor|lineage|colonial|colonization|custodial|migration|proto-|frontier|settlement|birth of|depeisit|cosmeili|pre-sovereignty|pre-state\s+(?:era|history|settlement|lineage|environment)|pre-foundation\s+(?:ancestral|lineage|history|settlement|era|predecessor|origin|migration))/i.test(text)) {
+    return 'PRE_FOUNDATION_ANCESTRAL';
+  }
+  if (/\b(?:treaty|state|sovereign|government|war|blockade|alliance|parliament|ministry|constitution|election|sanction|diplomatic|embassy|census|currency|tax|central bank|military|republic|federal|national)\b/i.test(text)) {
+    return 'SOVEREIGN_STATE_ACTION';
+  }
+  return 'UNCERTAIN';
 }
 
 /** Matched sentence in a pinned blob, or null. Patterns are written against the reading text (no Markdown markers). */
@@ -71,11 +90,12 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
   };
 
   // 1. Chronological consistency & impossible event ordering checks (BAC countdown calendar).
-  const foundationByCountry = new Map<string, { year_bac: number; path: string; blob_sha: string }>();
+  const foundationByCountry = new Map<string, { year_bac: number; name: string; path: string; blob_sha: string }>();
   for (const ent of stats.entities) {
     if (ent.kind === 'country' && ent.foundation_bac !== null && stats.production) {
       foundationByCountry.set(ent.id, {
         year_bac: ent.foundation_bac,
+        name: ent.name,
         path: stats.dataset_path,
         blob_sha: stats.production.blob_sha,
       });
@@ -110,14 +130,11 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
     if (evt.entity_id && evt.kind !== 'FOUNDATION' && foundationByCountry.has(evt.entity_id)) {
       const fnd = foundationByCountry.get(evt.entity_id)!;
       if (evt.start_bac > fnd.year_bac) {
-        push({
-          key: `event-before-foundation:${evt.id}:${evt.entity_id}`,
-          category: 'IMPOSSIBLE_EVENT_ORDERING',
-          classification: 'VERIFIED_CONTRADICTION',
-          severity: 'HIGH',
-          title: `${evt.label} (${evt.start_bac} BAC) precedes sovereign foundation of ${evt.entity_id} (${fnd.year_bac} BAC)`,
-          affected_entities: [evt.entity_id, `nar:event:${evt.id.toLowerCase()}`],
-          passages: [{
+        const role = classifyPreFoundationEventRole(evt);
+        const evtSpan = evt.start_bac === evt.end_bac ? `${evt.start_bac} BAC` : `${evt.start_bac}–${evt.end_bac} BAC`;
+        const fndPointer = `historical_foundations.ordered_core[${fnd.name}].bac`;
+        const passages: NarrativePassageRef[] = [
+          {
             side: 'production',
             repository: evt.source.repository,
             commit_sha: evt.source.commit_sha,
@@ -125,62 +142,121 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
             blob_sha: evt.source.blob_sha,
             line: evt.source.line,
             locator: evt.source.pointer ?? evt.id,
-            quote: `Event at ${evt.start_bac} BAC vs sovereign foundation at ${fnd.year_bac} BAC.`,
-          }],
-          conflict_hypothesis: `State-level event ${evt.label} is dated ${evt.start_bac} BAC, which is earlier than the state's sovereign foundation (${fnd.year_bac} BAC).`,
-          storytelling_context: 'Unless the event explicitly describes pre-foundation ancestral lineages (such as Planet Depeisit), a sovereign state cannot act before its founding.',
-          review_guidance: 'Verify whether the event belongs to pre-foundation ancestral history or requires a BAC date correction.',
-          is_defect: true,
-        });
+            quote: evt.source.pointer ? `${evt.source.pointer} = ${evtSpan}` : `${evt.label}: ${evtSpan}`,
+          },
+          {
+            side: 'production',
+            repository: production.identity.repository,
+            commit_sha: production.identity.commit_sha,
+            path: fnd.path,
+            blob_sha: fnd.blob_sha,
+            line: null,
+            locator: fndPointer,
+            quote: `${fndPointer} = ${fnd.year_bac} BAC`,
+          },
+        ];
+        const affected = [evt.entity_id, `nar:event:${evt.id.toLowerCase()}`].filter(
+          (id) => entities.some((e) => e.id === id) || stats.entities.some((e) => e.id === id),
+        );
+        if (role === 'PRE_FOUNDATION_ANCESTRAL') {
+          push({
+            key: `pre-foundation-ancestral:${evt.id}:${evt.entity_id}`,
+            category: 'IMPOSSIBLE_EVENT_ORDERING',
+            classification: 'CREATIVE_REVIEW_CANDIDATE',
+            severity: 'INFORMATIONAL',
+            title: `Pre-foundation ancestral or predecessor history: ${evt.label} (${evtSpan}) precedes ${fnd.name} sovereign founding (${fnd.year_bac} BAC)`,
+            affected_entities: affected,
+            passages,
+            conflict_hypothesis: `${evt.label} (${evtSpan}) predates the sovereign consolidation of ${fnd.name} (${fnd.year_bac} BAC), but explicit event semantics mark it as ancestral, predecessor, colonial or custodial history rather than a post-founding sovereign state act.`,
+            storytelling_context: 'Founding dates record sovereign institutional beginnings, not first settlement or ancestral lineage. Pre-foundation history is compatible with a later sovereign founding year.',
+            review_guidance: 'No contradiction fix required; retain clear distinction between pre-sovereign lineage and sovereign state institutions.',
+            is_defect: false,
+          });
+        } else if (role === 'SOVEREIGN_STATE_ACTION') {
+          push({
+            key: `event-before-foundation:${evt.id}:${evt.entity_id}`,
+            category: 'IMPOSSIBLE_EVENT_ORDERING',
+            classification: 'VERIFIED_CONTRADICTION',
+            severity: 'HIGH',
+            title: `${evt.label} (${evt.start_bac} BAC) precedes sovereign foundation of ${evt.entity_id} (${fnd.year_bac} BAC)`,
+            affected_entities: affected,
+            passages,
+            conflict_hypothesis: `Sovereign state-level event ${evt.label} is dated ${evt.start_bac} BAC, which is earlier than ${fnd.name}'s sovereign foundation (${fnd.year_bac} BAC).`,
+            storytelling_context: 'A sovereign state cannot perform sovereign state acts (treaties, state decrees, interstate war) before its sovereign founding unless reclassified as a predecessor institution.',
+            review_guidance: 'Correct the BAC event date or explicitly reclassify the record as a pre-foundation predecessor/ancestral event.',
+            is_defect: true,
+          });
+        } else {
+          push({
+            key: `event-before-foundation-review:${evt.id}:${evt.entity_id}`,
+            category: 'IMPOSSIBLE_EVENT_ORDERING',
+            classification: 'POTENTIAL_INCONSISTENCY',
+            severity: 'MEDIUM',
+            title: `Unclassified pre-foundation event: ${evt.label} (${evtSpan}) precedes ${fnd.name} sovereign founding (${fnd.year_bac} BAC)`,
+            affected_entities: affected,
+            passages,
+            conflict_hypothesis: `${evt.label} (${evtSpan}) is associated with ${fnd.name} before its sovereign founding (${fnd.year_bac} BAC), and its role does not explicitly declare whether it is pre-sovereign lineage or a sovereign state action.`,
+            storytelling_context: 'Uncertain event role: requires creator review rather than assuming an objective contradiction.',
+            review_guidance: 'Clarify whether the event belongs to pre-foundation history or requires a BAC date correction.',
+            is_defect: false,
+          });
+        }
       }
     }
   }
 
-  // 2. Verify Reltronland (1125 BAC) & Depcutland (1121 BAC) -> Depeisit Crisis (1057 BAC) -> War of Conscience (1048–1030 BAC) -> Troncut Treaty (1010 BAC) sequence.
+  // 2. Generalized Phase D.1 cross-document fact consistency & structured reference integrity checks.
+  const factAudit = await runFactConsistencyAudit({ production, remodeling, stats, entities });
+  for (const f of factAudit.findings) push(f);
+
+  // 2b. Verify Reltronland (1125 BAC) & Depcutland (1121 BAC) bilateral dossier agreement.
+  // Only emits the informational agreement check when BOTH prose foundation years actually match
+  // the structured dataset; mismatches are reported as VERIFIED_CONTRADICTION by factAudit above.
   const relFnd = foundationByCountry.get('country:reltronland');
   const depFnd = foundationByCountry.get('country:depcutland');
   const rvdMatch = await findLineInBlob(
     production,
     'content/factions/reltronland-vs-depcutland.md',
-    /Reltronland \(\d{4} BAC; [^)]+\) and Depcutland \(\d{4} BAC; [^)]+\) were independent before the \d{4} BAC Depeisit Economic Crisis\./,
+    /Reltronland \((\d{1,5}) BAC; [^)]+\) and Depcutland \((\d{1,5}) BAC; [^)]+\) were independent before the (\d{1,5}) BAC Depeisit Economic Crisis\./,
   );
-  if (relFnd && depFnd && rvdMatch) {
-    push({
-      key: 'chrono-verified:reltronland-depcutland-war-treaty-chain',
-      category: 'IMPOSSIBLE_EVENT_ORDERING',
-      classification: 'CREATIVE_REVIEW_CANDIDATE',
-      severity: 'INFORMATIONAL',
-      title: `Prose and dataset agree on the foundation years: Reltronland ${relFnd.year_bac} BAC, Depcutland ${depFnd.year_bac} BAC`,
-      affected_entities: ['nar:nation:reltronland', 'nar:nation:depcutland'].filter((id) => entities.some((e) => e.id === id)),
-      passages: [
-        {
-          side: 'production',
-          repository: production.identity.repository,
-          commit_sha: production.identity.commit_sha,
-          path: 'content/factions/reltronland-vs-depcutland.md',
-          blob_sha: rvdMatch.blob_sha,
-          line: rvdMatch.line,
-          locator: `content/factions/reltronland-vs-depcutland.md#L${rvdMatch.line}`,
-          quote: rvdMatch.quote,
-        },
-        {
-          side: 'production',
-          repository: production.identity.repository,
-          commit_sha: production.identity.commit_sha,
-          path: stats.dataset_path,
-          blob_sha: relFnd.blob_sha,
-          line: null,
-          locator: 'historical_foundations.ordered_core',
-          quote: `Reltronland=${relFnd.year_bac} BAC, Depcutland=${depFnd.year_bac} BAC`,
-        },
-      ],
-      conflict_hypothesis: rvdMatch.quote.includes(`(${relFnd.year_bac} BAC`) && rvdMatch.quote.includes(`(${depFnd.year_bac} BAC`)
-        ? 'The foundation years stated in the dossier sentence equal the foundation years recorded in the dataset. No contradiction.'
-        : 'The dossier sentence and the dataset record different foundation years. Compare the quoted sentence with the dataset values.',
-      storytelling_context: 'A consistency cross-check between a prose statement and the structured dataset, reported so the agreement is visible.',
-      review_guidance: 'No correction is suggested when the years agree; keep both statements synchronized when either is edited.',
-      is_defect: false,
-    });
+  if (relFnd && depFnd && rvdMatch && !factAudit.rvdFoundationConflict) {
+    const yearsMatch = rvdMatch.quote.includes(`(${relFnd.year_bac} BAC`) && rvdMatch.quote.includes(`(${depFnd.year_bac} BAC`);
+    if (yearsMatch) {
+      push({
+        key: 'chrono-verified:reltronland-depcutland-war-treaty-chain',
+        category: 'IMPOSSIBLE_EVENT_ORDERING',
+        classification: 'CREATIVE_REVIEW_CANDIDATE',
+        severity: 'INFORMATIONAL',
+        title: `Prose and dataset agree on the foundation years: Reltronland ${relFnd.year_bac} BAC, Depcutland ${depFnd.year_bac} BAC`,
+        affected_entities: ['nar:nation:reltronland', 'nar:nation:depcutland'].filter((id) => entities.some((e) => e.id === id)),
+        passages: [
+          {
+            side: 'production',
+            repository: production.identity.repository,
+            commit_sha: production.identity.commit_sha,
+            path: 'content/factions/reltronland-vs-depcutland.md',
+            blob_sha: rvdMatch.blob_sha,
+            line: rvdMatch.line,
+            locator: `content/factions/reltronland-vs-depcutland.md#L${rvdMatch.line}`,
+            quote: rvdMatch.quote,
+          },
+          {
+            side: 'production',
+            repository: production.identity.repository,
+            commit_sha: production.identity.commit_sha,
+            path: stats.dataset_path,
+            blob_sha: relFnd.blob_sha,
+            line: null,
+            locator: 'historical_foundations.ordered_core',
+            quote: `Reltronland=${relFnd.year_bac} BAC, Depcutland=${depFnd.year_bac} BAC`,
+          },
+        ],
+        conflict_hypothesis: 'The foundation years stated in the dossier sentence equal the foundation years recorded in the dataset. No contradiction.',
+        storytelling_context: 'A consistency cross-check between a prose statement and the structured dataset, reported so the agreement is visible.',
+        review_guidance: 'No correction is suggested when the years agree; keep both statements synchronized when either is edited.',
+        is_defect: false,
+      });
+    }
   }
 
   // 3. Statistical / Geographical / QA Invariant checks.
@@ -216,35 +292,7 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
     }
   }
 
-  // 4. Cross-document source reference checks (do declared country source documents exist?).
-  for (const ent of stats.entities) {
-    if (!ent.source_document) continue;
-    const inProd = production.entries.has(ent.source_document);
-    if (!inProd && stats.production) {
-      push({
-        key: `missing-source-doc:${ent.id}:${ent.source_document}`,
-        category: 'NARRATIVE_DEPENDENCY_CONFLICT',
-        classification: 'POTENTIAL_INCONSISTENCY',
-        severity: 'MEDIUM',
-        title: `Declared source document "${ent.source_document}" for ${ent.name} is absent from production tree`,
-        affected_entities: [`nar:nation:${ent.id.replace(/^country:/, '')}`].filter((id) => entities.some((e) => e.id === id)),
-        passages: [{
-          side: 'production',
-          repository: production.identity.repository,
-          commit_sha: production.identity.commit_sha,
-          path: stats.dataset_path,
-          blob_sha: stats.production.blob_sha,
-          line: null,
-          locator: `countries[${ent.name}].source`,
-          quote: `source="${ent.source_document}"`,
-        }],
-        conflict_hypothesis: `Entity ${ent.name} cites ${ent.source_document} as its canonical profile document, but that path was not found in the pinned production snapshot.`,
-        storytelling_context: 'A broken cross-reference prevents automated provenance traversal from the statistical record to narrative lore.',
-        review_guidance: 'Restore the referenced markdown path or update the source pointer in the dataset.',
-        is_defect: true,
-      });
-    }
-  }
+  // 4. Structured source-document references are checked in runFactConsistencyAudit above (step 2).
 
   // 5. Duplicate or conflicting entity definitions check.
   const byTypeAndName = new Map<string, NarrativeEntity[]>();
