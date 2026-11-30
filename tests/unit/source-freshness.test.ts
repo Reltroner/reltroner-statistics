@@ -15,7 +15,10 @@ import {
   checkSourceFreshness,
   compareIdentity,
   createLiveIdentityFetcher,
+  formatDuplicateNoOpSummary,
   formatGitHubOutputs,
+  formatPublishEligibilityOutputs,
+  isAutoPublishEnabled,
   parseLiveBuildInfo,
   parseSiteOrigin,
   verifyPublishEligibility,
@@ -570,5 +573,225 @@ test('Phase C.0 (12): exact current candidate with valid checksums passes ELIGIB
     assert.match(pub.race_window_note, /non-atomic window/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ------------------------------------------------------------------ Phase C: autonomous publication, strict live digest & duplicate no-op tests
+
+test('Phase C (1, 2, 5): STATISTICS_AUTO_PUBLISH_ENABLED accepts only literal lowercase "true" and emits structured auto_publish_authorized output', async () => {
+  assert.equal(isAutoPublishEnabled('true'), true);
+  for (const disabled of [undefined, null, '', 'false', 'TRUE', 'True', '1', 'yes', ' true ', 'true\n']) {
+    assert.equal(isAutoPublishEnabled(disabled), false, `expected disabled for ${JSON.stringify(disabled)}`);
+  }
+
+  const client = makeClient({
+    'Reltroner/reltroner-studio@main': PROD_1,
+    'Reltroner/reltroner-studio-remodeling@main': DRAFT_1,
+  });
+  const unchanged = await checkSourceFreshness({
+    siteUrl: SITE,
+    statisticsCommit: APP_1,
+    rulesVersion: RULES_1,
+    client,
+    fetchLiveIdentity: liveOk(),
+  });
+  assert.deepEqual([unchanged.status, unchanged.should_build, unchanged.exit_code], ['NO_OP_UNCHANGED', false, 0]);
+  assert.match(formatGitHubOutputs(unchanged, undefined), /^auto_publish_authorized=false$/m);
+  assert.match(formatGitHubOutputs(unchanged, 'false'), /^auto_publish_authorized=false$/m);
+  assert.match(formatGitHubOutputs(unchanged, 'TRUE'), /^auto_publish_authorized=false$/m);
+  assert.match(formatGitHubOutputs(unchanged, 'true'), /^auto_publish_authorized=true$/m);
+});
+
+test('Phase C (10): missing or malformed live semantic_digest fails closed and never produces NO_OP_UNCHANGED', async () => {
+  const baseValid = {
+    schema_version: BUILD_INFO_SCHEMA,
+    statistics_commit: APP_1,
+    rules_version: RULES_1,
+    sources: { production: PROD_1, remodeling: DRAFT_1 },
+  };
+  const invalidDigests: Array<[string, unknown]> = [
+    ['missing', undefined],
+    ['null', null],
+    ['empty', ''],
+    ['short', 'abc123'],
+    ['uppercase', 'F'.repeat(64)],
+    ['non-hex', 'g'.repeat(64)],
+    ['number', 12345],
+  ];
+  const client = makeClient({
+    'Reltroner/reltroner-studio@main': PROD_1,
+    'Reltroner/reltroner-studio-remodeling@main': DRAFT_1,
+  });
+
+  for (const [label, badDigest] of invalidDigests) {
+    const payload = badDigest === undefined ? baseValid : { ...baseValid, semantic_digest: badDigest };
+    const parsed = parseLiveBuildInfo(JSON.stringify(payload));
+    assert.equal(parsed.ok, false, `parseLiveBuildInfo must reject ${label} semantic_digest`);
+    if (!parsed.ok) assert.equal(parsed.kind, 'LIVE_IDENTITY_MALFORMED', label);
+
+    const fetcher = createLiveIdentityFetcher(async () => new Response(JSON.stringify(payload), { status: 200 }));
+    const res = await checkSourceFreshness({
+      siteUrl: SITE,
+      statisticsCommit: APP_1,
+      rulesVersion: RULES_1,
+      client,
+      fetchLiveIdentity: fetcher,
+    });
+    assert.deepEqual([res.status, res.should_build, res.exit_code], ['LIVE_IDENTITY_MALFORMED', false, 1], `checkSourceFreshness must never NO_OP_UNCHANGED on ${label}`);
+  }
+
+  // Valid 64-lowercase-hex semantic_digest parses cleanly.
+  const okParsed = parseLiveBuildInfo(JSON.stringify({ ...baseValid, semantic_digest: DIGEST }));
+  assert.equal(okParsed.ok, true);
+  if (okParsed.ok) assert.equal(okParsed.identity.semantic_digest, DIGEST);
+});
+
+test('Phase C (6): verified duplicate under production lock becomes structured exit-0 no-op only when allowDuplicateNoOp is true', async () => {
+  const dupOpts = {
+    siteUrl: SITE,
+    pagesProject: STATISTICS_PAGES_PROJECT,
+    expectedStatisticsSha: APP_2,
+    buildInfo: makeBuildInfo(),
+    manifest: makeManifest(),
+    client: currentRepos(),
+    fetchLiveIdentity: liveOk({ statistics_commit: APP_2, production_sha: PROD_2, remodeling_sha: DRAFT_2, rules_version: RULES_1, semantic_digest: DIGEST }),
+  };
+
+  // Autonomous duplicate no-op: exit 0, should_deploy=false, already_published=true, explicit summary evidence.
+  const autoDup = await verifyPublishEligibility({ ...dupOpts, allowDuplicateNoOp: true });
+  assert.deepEqual([autoDup.status, autoDup.eligible, autoDup.already_published, autoDup.exit_code], ['DUPLICATE_RELEASE_ALREADY_PUBLISHED', false, true, 0]);
+  const dupOutputs = formatPublishEligibilityOutputs(autoDup);
+  assert.match(dupOutputs, /^should_deploy=false$/m);
+  assert.match(dupOutputs, /^eligible=false$/m);
+  assert.match(dupOutputs, /^already_published=true$/m);
+  assert.match(dupOutputs, /^status=DUPLICATE_RELEASE_ALREADY_PUBLISHED$/m);
+  const summary = formatDuplicateNoOpSummary(autoDup);
+  assert.match(summary, /DUPLICATE_RELEASE_ALREADY_PUBLISHED \(no-op\)/);
+  assert.match(summary, /Wrangler deployment and post-deploy verification were skipped/);
+  assert.ok(summary.includes(APP_2) && summary.includes(PROD_2) && summary.includes(DRAFT_2) && summary.includes(DIGEST));
+
+  // Manual path (allowDuplicateNoOp omitted / false) preserves fail-closed exit 1.
+  const manualDup = await verifyPublishEligibility(dupOpts);
+  assert.deepEqual([manualDup.status, manualDup.eligible, manualDup.already_published, manualDup.exit_code], ['DUPLICATE_RELEASE_ALREADY_PUBLISHED', false, true, 1]);
+
+  // Eligible changed candidate emits should_deploy=true and exit 0.
+  const eligible = await verifyPublishEligibility({
+    ...dupOpts,
+    allowDuplicateNoOp: true,
+    fetchLiveIdentity: liveOk({ statistics_commit: APP_1, production_sha: PROD_1, remodeling_sha: DRAFT_1 }),
+  });
+  assert.deepEqual([eligible.status, eligible.eligible, eligible.already_published, eligible.exit_code], ['ELIGIBLE_FOR_PUBLICATION', true, false, 0]);
+  const okOutputs = formatPublishEligibilityOutputs(eligible);
+  assert.match(okOutputs, /^should_deploy=true$/m);
+  assert.match(okOutputs, /^eligible=true$/m);
+  assert.match(okOutputs, /^already_published=false$/m);
+});
+
+test('Phase C (8, 9, 10, 11, 12, 13): allowDuplicateNoOp NEVER suppresses stale, malformed, checksum, target, recovery or API failures', async () => {
+  // Stale Statistics main -> exit 1.
+  const staleStats = await verifyPublishEligibility({
+    siteUrl: SITE,
+    pagesProject: STATISTICS_PAGES_PROJECT,
+    expectedStatisticsSha: APP_2,
+    buildInfo: makeBuildInfo(),
+    manifest: makeManifest(),
+    allowDuplicateNoOp: true,
+    client: currentRepos({ stats: APP_3 }),
+    fetchLiveIdentity: liveOk(),
+  });
+  assert.deepEqual([staleStats.status, staleStats.eligible, staleStats.exit_code], ['STALE_STATISTICS_MAIN_BLOCKED', false, 1]);
+
+  // Stale Studio / historical source -> exit 1.
+  const staleProd = await verifyPublishEligibility({
+    siteUrl: SITE,
+    pagesProject: STATISTICS_PAGES_PROJECT,
+    expectedStatisticsSha: APP_2,
+    buildInfo: makeBuildInfo({ production: PROD_1 }),
+    manifest: makeManifest({ production: PROD_1 }),
+    allowDuplicateNoOp: true,
+    client: currentRepos({ prod: PROD_2 }),
+    fetchLiveIdentity: liveOk(),
+  });
+  assert.deepEqual([staleProd.status, staleProd.eligible, staleProd.exit_code], ['STALE_SOURCE_PAIR_BLOCKED', false, 1]);
+
+  // Malformed live identity (missing semantic_digest) -> exit 1 (automatic recovery prohibited).
+  const malformedLive = await verifyPublishEligibility({
+    siteUrl: SITE,
+    pagesProject: STATISTICS_PAGES_PROJECT,
+    expectedStatisticsSha: APP_2,
+    buildInfo: makeBuildInfo(),
+    manifest: makeManifest(),
+    allowDuplicateNoOp: true,
+    client: currentRepos(),
+    fetchLiveIdentity: createLiveIdentityFetcher(async () => new Response(JSON.stringify({
+      schema_version: BUILD_INFO_SCHEMA,
+      statistics_commit: APP_2,
+      rules_version: RULES_1,
+      sources: { production: PROD_2, remodeling: DRAFT_2 },
+    }), { status: 200 })),
+  });
+  assert.deepEqual([malformedLive.status, malformedLive.eligible, malformedLive.exit_code], ['LIVE_IDENTITY_MALFORMED', false, 1]);
+
+  // Live identity unavailable (503) without manual recovery -> exit 1.
+  const unavailableLive = await verifyPublishEligibility({
+    siteUrl: SITE,
+    pagesProject: STATISTICS_PAGES_PROJECT,
+    expectedStatisticsSha: APP_2,
+    buildInfo: makeBuildInfo(),
+    manifest: makeManifest(),
+    allowDuplicateNoOp: true,
+    client: currentRepos(),
+    fetchLiveIdentity: createLiveIdentityFetcher(async () => new Response('down', { status: 503 })),
+  });
+  assert.deepEqual([unavailableLive.status, unavailableLive.eligible, unavailableLive.exit_code], ['LIVE_IDENTITY_UNAVAILABLE', false, 1]);
+
+  // Checksum mismatch -> exit 1.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-c-checksum-'));
+  try {
+    const content = Buffer.from('{"ok":true}\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'composition.json'), content);
+    const tampered = await verifyPublishEligibility({
+      siteUrl: SITE,
+      pagesProject: STATISTICS_PAGES_PROJECT,
+      expectedStatisticsSha: APP_2,
+      buildInfo: makeBuildInfo(),
+      manifest: makeManifest({ files: [{ path: 'composition.json', bytes: content.byteLength, sha256: '0'.repeat(64) }] }),
+      artifactsDir: dir,
+      allowDuplicateNoOp: true,
+      client: currentRepos(),
+      fetchLiveIdentity: liveOk(),
+    });
+    assert.deepEqual([tampered.status, tampered.eligible, tampered.exit_code], ['ARTIFACT_IDENTITY_MISMATCH', false, 1]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Unauthorized project or origin -> exit 1.
+  const badTarget = await verifyPublishEligibility({
+    siteUrl: 'https://www.reltroner.com',
+    pagesProject: STATISTICS_PAGES_PROJECT,
+    expectedStatisticsSha: APP_2,
+    buildInfo: makeBuildInfo(),
+    manifest: makeManifest(),
+    allowDuplicateNoOp: true,
+    client: currentRepos(),
+    fetchLiveIdentity: liveOk(),
+  });
+  assert.deepEqual([badTarget.status, badTarget.eligible, badTarget.exit_code], ['TARGET_NOT_AUTHORIZED', false, 1]);
+
+  // GitHub API failure -> exit 1.
+  const apiFail = await verifyPublishEligibility({
+    siteUrl: SITE,
+    pagesProject: STATISTICS_PAGES_PROJECT,
+    expectedStatisticsSha: APP_2,
+    buildInfo: makeBuildInfo(),
+    manifest: makeManifest(),
+    allowDuplicateNoOp: true,
+    client: currentRepos({ draft: new Error('GitHub 502 Bad Gateway') }),
+    fetchLiveIdentity: liveOk(),
+  });
+  assert.deepEqual([apiFail.status, apiFail.eligible, apiFail.exit_code], ['GITHUB_API_ERROR', false, 1]);
+  for (const failed of [staleStats, staleProd, malformedLive, unavailableLive, badTarget, apiFail]) {
+    assert.match(formatPublishEligibilityOutputs(failed), /^should_deploy=false$/m, failed.status);
   }
 });

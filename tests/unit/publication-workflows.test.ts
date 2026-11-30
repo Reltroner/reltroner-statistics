@@ -10,10 +10,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { MCP_TOOLS, OPERATIONS } from '../../src/api/contract.ts';
+import { isAutoPublishEnabled } from '../../scripts/lib/source-freshness.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-interface Step { name?: string; id?: string; run?: string; shell?: string; if?: string; uses?: string; env?: Record<string, string> }
+interface Step { name?: string; id?: string; run?: string; shell?: string; if?: string; uses?: string; 'continue-on-error'?: boolean; env?: Record<string, string> }
 interface Job {
   if?: string;
   needs?: string | string[];
@@ -111,7 +112,10 @@ test('strict 16-tool REST/MCP acceptance still runs after convergence, on the ex
     assert.ok(verify < mcp, `${label}: MCP acceptance only after custom-domain convergence`);
     assert.equal(mcp, job.steps.length - 1, `${label}: acceptance remains the final step`);
   }
-  assert.equal(releasePublish.steps.find((s) => s.run === MCP_RUN)?.if, "vars.SITE_URL == 'https://statistics.reltroner.com'");
+  assert.equal(
+    releasePublish.steps.find((s) => s.run === MCP_RUN)?.if,
+    "steps.publish_eligibility.outputs.should_deploy == 'true' && vars.SITE_URL == 'https://statistics.reltroner.com'",
+  );
   assert.equal(OPERATIONS.length, 18, '18 REST operations');
   assert.equal(MCP_TOOLS.length, 16, '16 MCP tools');
   const fixture = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests', 'fixtures', 'rs-ai-api-001-tool-inputs.json'), 'utf8')) as { tools: string[] };
@@ -195,7 +199,279 @@ test('RS-AUTO-INTEGRITY-009 Phase C.0: both production publication paths run fin
     }
     assert.doesNotMatch(step.run ?? '', /--production-pinned|--remodeling-pinned/, `${label}: historical pin flags must never bypass production eligibility`);
   }
-  // ci.yml push publication never passes --allow-recovery-publish.
+  // ci.yml push publication never passes --allow-recovery-publish or --allow-duplicate-noop.
   const ciElig = ciPublish.steps.find(runs('--verify-publish-eligible'))!;
-  assert.doesNotMatch(ciElig.run ?? '', /--allow-recovery-publish/);
+  assert.doesNotMatch(ciElig.run ?? '', /--allow-recovery-publish|--allow-duplicate-noop/);
+});
+
+// ------------------------------------------------------------------ Phase C: autonomous publication workflow expression & safety contract
+
+type ExprVal = string | boolean | null | undefined;
+type ExprCtx = Record<string, unknown>;
+
+/** Minimal GitHub Actions expression evaluator supporting ==, !=, &&, ||, !, (), literals and dotted context lookups. */
+function evalGhaExpr(rawExpr: string, ctx: ExprCtx): ExprVal {
+  const expr = rawExpr.trim().replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '');
+  type Tok = { kind: 'op' | 'id' | 'str' | 'bool' | 'lp' | 'rp'; val: string };
+  const tokens: Tok[] = [];
+  let i = 0;
+  while (i < expr.length) {
+    const ch = expr[i]!;
+    if (/\s/.test(ch)) { i++; continue; }
+    const two = expr.slice(i, i + 2);
+    if (two === '&&' || two === '||' || two === '==' || two === '!=') { tokens.push({ kind: 'op', val: two }); i += 2; continue; }
+    if (ch === '!') { tokens.push({ kind: 'op', val: '!' }); i++; continue; }
+    if (ch === '(') { tokens.push({ kind: 'lp', val: '(' }); i++; continue; }
+    if (ch === ')') { tokens.push({ kind: 'rp', val: ')' }); i++; continue; }
+    if (ch === "'") {
+      let s = '';
+      i++;
+      while (i < expr.length && expr[i] !== "'") { s += expr[i++]; }
+      assert.equal(expr[i], "'", `unterminated string in expression: ${expr}`);
+      i++;
+      tokens.push({ kind: 'str', val: s });
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      let id = '';
+      while (i < expr.length && /[A-Za-z0-9_.-]/.test(expr[i]!)) { id += expr[i++]; }
+      if (id === 'true' || id === 'false') tokens.push({ kind: 'bool', val: id });
+      else tokens.push({ kind: 'id', val: id });
+      continue;
+    }
+    throw new Error(`Unexpected token "${ch}" in GitHub Actions expression: ${expr}`);
+  }
+
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const next = () => tokens[pos++];
+  const truthy = (v: ExprVal): boolean => (typeof v === 'boolean' ? v : typeof v === 'string' ? v.length > 0 : Boolean(v));
+  // GitHub Actions compares strings case-insensitively with == / !=.
+  const ghaEqual = (a: ExprVal, b: ExprVal): boolean => {
+    const na = a ?? '';
+    const nb = b ?? '';
+    if (typeof na === 'string' && typeof nb === 'string') return na.toLowerCase() === nb.toLowerCase();
+    return na === nb;
+  };
+  const lookup = (dotted: string): ExprVal => {
+    let cur: unknown = ctx;
+    for (const part of dotted.split('.')) {
+      if (cur && typeof cur === 'object' && part in (cur as Record<string, unknown>)) cur = (cur as Record<string, unknown>)[part];
+      else return '';
+    }
+    return cur as ExprVal;
+  };
+
+  function parseOr(): ExprVal {
+    let left = parseAnd();
+    while (peek()?.kind === 'op' && peek()?.val === '||') {
+      next();
+      const right = parseAnd();
+      left = truthy(left) ? left : right;
+    }
+    return left;
+  }
+  function parseAnd(): ExprVal {
+    let left = parseEq();
+    while (peek()?.kind === 'op' && peek()?.val === '&&') {
+      next();
+      const right = parseEq();
+      left = truthy(left) ? right : false;
+    }
+    return left;
+  }
+  function parseEq(): ExprVal {
+    let left = parseUnary();
+    while (peek()?.kind === 'op' && (peek()?.val === '==' || peek()?.val === '!=')) {
+      const op = next()!.val;
+      const right = parseUnary();
+      left = op === '==' ? ghaEqual(left, right) : !ghaEqual(left, right);
+    }
+    return left;
+  }
+  function parseUnary(): ExprVal {
+    if (peek()?.kind === 'op' && peek()?.val === '!') {
+      next();
+      return !truthy(parseUnary());
+    }
+    return parsePrimary();
+  }
+  function parsePrimary(): ExprVal {
+    const tok = next();
+    assert.ok(tok, `unexpected end of expression: ${expr}`);
+    if (tok.kind === 'lp') {
+      const v = parseOr();
+      assert.equal(next()?.kind, 'rp', `missing ')' in expression: ${expr}`);
+      return v;
+    }
+    if (tok.kind === 'str') return tok.val;
+    if (tok.kind === 'bool') return tok.val === 'true';
+    if (tok.kind === 'id') return lookup(tok.val);
+    throw new Error(`Unexpected token ${tok.kind}:${tok.val} in expression: ${expr}`);
+  }
+  const result = parseOr();
+  assert.equal(pos, tokens.length, `unconsumed tokens at ${pos} in expression: ${expr}`);
+  return result;
+}
+
+interface ReleaseScenario {
+  event_name: string;
+  event_action?: string;
+  ref?: string;
+  should_build?: 'true' | 'false';
+  auto_publish_var?: string;
+  publish_statistics?: boolean;
+  allow_recovery_build?: boolean;
+  production_sha?: string;
+  remodeling_sha?: string;
+  pages_project?: string;
+  site_url?: string;
+  should_deploy?: 'true' | 'false';
+}
+
+function makeCtx(s: ReleaseScenario): ExprCtx {
+  const autoVar = s.auto_publish_var;
+  return {
+    github: {
+      event_name: s.event_name,
+      ref: s.ref ?? 'refs/heads/main',
+      event: {
+        action: s.event_action ?? '',
+        inputs: {
+          production_sha: s.production_sha ?? '',
+          remodeling_sha: s.remodeling_sha ?? '',
+        },
+      },
+    },
+    inputs: {
+      publish_statistics: s.publish_statistics ?? false,
+      allow_recovery_build: s.allow_recovery_build ?? false,
+    },
+    vars: {
+      CLOUDFLARE_PAGES_PROJECT: s.pages_project ?? 'reltroner-statistics',
+      SITE_URL: s.site_url ?? 'https://statistics.reltroner.com',
+      STATISTICS_AUTO_PUBLISH_ENABLED: autoVar ?? '',
+    },
+    needs: {
+      build: {
+        outputs: {
+          should_build: s.should_build ?? 'true',
+          auto_publish_authorized: isAutoPublishEnabled(autoVar) ? 'true' : 'false',
+        },
+      },
+    },
+    steps: {
+      publish_eligibility: {
+        outputs: {
+          should_deploy: s.should_deploy ?? 'true',
+        },
+      },
+    },
+  };
+}
+
+test('RS-AUTO-INTEGRITY-009 Phase C (1-5, 7, 11, 13, 14): release.yml trigger matrix strictly gates autonomous publication and preserves manual path', () => {
+  const pubIf = releasePublish.if!;
+  const heldIf = release.jobs['not-configured']!.if!;
+  const evalPub = (s: ReleaseScenario) => Boolean(evalGhaExpr(pubIf, makeCtx(s)));
+  const evalHeld = (s: ReleaseScenario) => Boolean(evalGhaExpr(heldIf, makeCtx(s)));
+
+  // 1 & 2. Variable absent, false, or invalid (including wrong case 'TRUE') -> build-only.
+  for (const badVar of [undefined, '', 'false', 'TRUE', 'True', '1', 'yes', ' true ']) {
+    for (const trigger of [{ event_name: 'schedule' }, { event_name: 'repository_dispatch', event_action: 'reltroner-source-changed' }]) {
+      const sc: ReleaseScenario = { ...trigger, auto_publish_var: badVar };
+      assert.equal(evalPub(sc), false, `publish must stay false for ${trigger.event_name} with var=${JSON.stringify(badVar)}`);
+      assert.equal(evalHeld(sc), true, `not-configured must run for ${trigger.event_name} with var=${JSON.stringify(badVar)}`);
+    }
+  }
+
+  // 3. Variable true + schedule + changed identity + main + exact project/domain -> publish eligible.
+  const schedOk: ReleaseScenario = { event_name: 'schedule', auto_publish_var: 'true', should_build: 'true' };
+  assert.deepEqual([evalPub(schedOk), evalHeld(schedOk)], [true, false]);
+
+  // 4. Variable true + approved repository_dispatch -> eligible; unapproved dispatch action -> held.
+  const dispatchOk: ReleaseScenario = { event_name: 'repository_dispatch', event_action: 'reltroner-source-changed', auto_publish_var: 'true' };
+  assert.deepEqual([evalPub(dispatchOk), evalHeld(dispatchOk)], [true, false]);
+  const dispatchUnapproved: ReleaseScenario = { event_name: 'repository_dispatch', event_action: 'other-event', auto_publish_var: 'true' };
+  assert.deepEqual([evalPub(dispatchUnapproved), evalHeld(dispatchUnapproved)], [false, true]);
+
+  // 5. Variable true + unchanged identity (should_build='false') -> clean no-op (neither publish nor held runs).
+  for (const trigger of [{ event_name: 'schedule' }, { event_name: 'repository_dispatch', event_action: 'reltroner-source-changed' }]) {
+    const noOp: ReleaseScenario = { ...trigger, auto_publish_var: 'true', should_build: 'false' };
+    assert.deepEqual([evalPub(noOp), evalHeld(noOp)], [false, false]);
+  }
+
+  // 7. Historical build-only manual dispatch -> publish skipped, held runs; automated triggers never inherit input SHAs.
+  const buildOnlyHist: ReleaseScenario = { event_name: 'workflow_dispatch', publish_statistics: false, production_sha: 'a'.repeat(40), remodeling_sha: 'b'.repeat(40), auto_publish_var: 'true' };
+  assert.deepEqual([evalPub(buildOnlyHist), evalHeld(buildOnlyHist)], [false, true]);
+  const freshnessStep = release.jobs.build!.steps.find((s) => s.id === 'freshness')!;
+  assert.equal(evalGhaExpr(freshnessStep.env!.PROD_SHA!, makeCtx(buildOnlyHist)), 'a'.repeat(40));
+  assert.equal(evalGhaExpr(freshnessStep.env!.PROD_SHA!, makeCtx({ ...schedOk, production_sha: 'a'.repeat(40) })), '');
+  assert.equal(evalGhaExpr(freshnessStep.env!.DRAFT_SHA!, makeCtx({ ...dispatchOk, remodeling_sha: 'b'.repeat(40) })), '');
+
+  // 11. Automatic recovery publication is strictly prohibited on schedule and repository_dispatch.
+  const eligStep = releasePublish.steps.find((s) => s.id === 'publish_eligibility')!;
+  for (const trigger of [schedOk, dispatchOk]) {
+    const withRec: ReleaseScenario = { ...trigger, allow_recovery_build: true };
+    assert.equal(Boolean(evalGhaExpr(freshnessStep.env!.ALLOW_RECOVERY!, makeCtx(withRec))), false);
+    assert.equal(Boolean(evalGhaExpr(eligStep.env!.ALLOW_RECOVERY!, makeCtx(withRec))), false);
+  }
+  assert.equal(Boolean(evalGhaExpr(eligStep.env!.ALLOW_RECOVERY!, makeCtx({ event_name: 'workflow_dispatch', publish_statistics: true, allow_recovery_build: true }))), true);
+
+  // 13. Wrong branch, wrong project, wrong domain, or pages.dev on automated triggers -> rejected.
+  for (const rejected of [
+    { ...schedOk, ref: 'refs/heads/feat/other' },
+    { ...dispatchOk, ref: 'refs/heads/feat/other' },
+    { ...schedOk, pages_project: 'reltroner-studio' },
+    { ...schedOk, site_url: 'https://www.reltroner.com' },
+    { ...schedOk, site_url: 'https://reltroner-statistics.pages.dev' },
+    { ...dispatchOk, site_url: 'https://reltroner-statistics.pages.dev' },
+  ]) {
+    assert.deepEqual([evalPub(rejected), evalHeld(rejected)], [false, true], JSON.stringify(rejected));
+  }
+
+  // 14. Existing manual publication authorization stays preserved even when STATISTICS_AUTO_PUBLISH_ENABLED is absent or false.
+  for (const autoVar of [undefined, 'false', 'true']) {
+    for (const siteUrl of ['https://statistics.reltroner.com', 'https://reltroner-statistics.pages.dev']) {
+      const manual: ReleaseScenario = { event_name: 'workflow_dispatch', publish_statistics: true, auto_publish_var: autoVar, site_url: siteUrl };
+      assert.deepEqual([evalPub(manual), evalHeld(manual)], [true, false], `manual ${siteUrl} var=${autoVar}`);
+    }
+  }
+});
+
+test('RS-AUTO-INTEGRITY-009 Phase C (6, 12): structured duplicate no-op skips Wrangler & verifiers cleanly without continue-on-error or exit suppression', () => {
+  // 12. publish depends on build with no always()/failure() bypass so any failed regression gate skips publication.
+  assert.equal(releasePublish.needs, 'build');
+  assert.doesNotMatch(releasePublish.if ?? '', /\b(always|failure|cancelled)\s*\(/i);
+
+  // 6. publish_eligibility enables --allow-duplicate-noop ONLY for automated triggers, never manual workflow_dispatch.
+  const eligStep = releasePublish.steps.find((s) => s.id === 'publish_eligibility')!;
+  assert.ok(eligStep, 'publish_eligibility step id must exist');
+  assert.ok((eligStep.run ?? '').includes('--github-output "$GITHUB_OUTPUT"'));
+  assert.ok((eligStep.run ?? '').includes('--step-summary "$GITHUB_STEP_SUMMARY"'));
+  assert.ok((eligStep.run ?? '').includes('--allow-duplicate-noop'));
+  assert.equal(Boolean(evalGhaExpr(eligStep.env!.ALLOW_DUPLICATE_NOOP!, makeCtx({ event_name: 'schedule' }))), true);
+  assert.equal(Boolean(evalGhaExpr(eligStep.env!.ALLOW_DUPLICATE_NOOP!, makeCtx({ event_name: 'repository_dispatch', event_action: 'reltroner-source-changed' }))), true);
+  assert.equal(Boolean(evalGhaExpr(eligStep.env!.ALLOW_DUPLICATE_NOOP!, makeCtx({ event_name: 'workflow_dispatch', publish_statistics: true }))), false);
+
+  // When should_deploy='false' (verified duplicate no-op), Wrangler deploy, capture, verify-deployment and remote MCP are ALL skipped.
+  const deployStep = releasePublish.steps.find(runs('pages deploy dist'))!;
+  const captureStep = releasePublish.steps.find((s) => s.run === CAPTURE_RUN)!;
+  const verifyStep = releasePublish.steps.find(runs('node scripts/verify-deployment.ts'))!;
+  const mcpStep = releasePublish.steps.find((s) => s.run === MCP_RUN)!;
+  for (const [label, step] of [['deploy', deployStep], ['capture', captureStep], ['verify', verifyStep], ['mcp', mcpStep]] as const) {
+    assert.ok(step.if, `${label} must be gated by publish_eligibility should_deploy`);
+    assert.equal(Boolean(evalGhaExpr(step.if!, makeCtx({ event_name: 'schedule', should_deploy: 'false' }))), false, `${label} must skip on duplicate no-op`);
+    assert.equal(Boolean(evalGhaExpr(step.if!, makeCtx({ event_name: 'schedule', should_deploy: 'true' }))), true, `${label} must run when eligible`);
+  }
+
+  // Zero continue-on-error, broad || true, or exit-code suppression in ci.yml or release.yml.
+  for (const [file, wf] of [['ci.yml', ci], ['release.yml', release]] as const) {
+    for (const [jobName, job] of Object.entries(wf.jobs)) {
+      for (const step of job.steps) {
+        assert.notEqual(step['continue-on-error'], true, `${file} ${jobName} must not use continue-on-error`);
+        assert.doesNotMatch(step.run ?? '', /\|\|\s*true\b/, `${file} ${jobName} must not use broad || true suppression`);
+      }
+    }
+  }
 });
