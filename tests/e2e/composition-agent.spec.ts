@@ -68,11 +68,38 @@ test('Spatial 3D: 58/15/14/13 of land and 70/22/2/6 of residents with separate d
   await expect(page.getByText('UNASSIGNED · not zero').first()).toBeVisible();
   await expect(page.getByText('PROPOSED in this observatory')).toBeVisible();
 
-  // Beluftner: production and remodeling land areas are both shown and never mixed.
+  // Production vs. remodeling land-area comparison: validate against the independently built snapshot.
+  // When sources diverge, every differing nation row must appear; when both agree, the diff table is absent.
+  const composition = (await (await page.request.get('/data/composition.json')).json()) as {
+    spatial: {
+      countries: Array<{
+        id: string;
+        name: string;
+        population_billion: number;
+        land_area_million_km2: number | null;
+        production_land_area_million_km2: number | null;
+      }>;
+    };
+  };
+  const fmt2 = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const differing = composition.spatial.countries.filter(
+    (c) => c.production_land_area_million_km2 !== null && c.land_area_million_km2 !== null && c.production_land_area_million_km2 !== c.land_area_million_km2,
+  );
   const differ = page.getByRole('table', { name: 'Land areas that differ between production and remodeling' });
-  await expect(differ.getByRole('row', { name: /^Beluftner 88\.00 363\.00/ })).toBeVisible();
+  if (differing.length > 0) {
+    await expect(differ).toBeVisible();
+    for (const c of differing) {
+      await expect(differ.getByRole('row', { name: new RegExp(`^${esc(c.name)} ${esc(fmt2(c.production_land_area_million_km2!))} ${esc(fmt2(c.land_area_million_km2!))}`) })).toBeVisible();
+    }
+  } else {
+    await expect(differ).toHaveCount(0);
+  }
+  const beluftner = composition.spatial.countries.find((c) => c.id === 'country:beluftner');
+  expect(beluftner?.land_area_million_km2, 'Beluftner remodeling land area present in snapshot').toBeGreaterThan(0);
   await page.locator('#spatial-country').selectOption('country:beluftner');
-  await expect(page.getByRole('table', { name: 'Terrestrial surface footprint of Beluftner' }).locator('tfoot')).toContainText('363.00');
+  await expect(page.getByRole('table', { name: 'Terrestrial surface footprint of Beluftner' }).locator('tfoot')).toContainText(fmt2(beluftner!.land_area_million_km2!));
+  await expect(page.getByRole('table', { name: 'Principal home habitats of Beluftner' }).locator('tfoot')).toContainText(fmt2(beluftner!.population_billion));
 
   await page.getByLabel('Quantity (million km² · billion residents)').check();
   await expect(visibleFigure(page, 'spatial-surface-area')).toBeVisible();

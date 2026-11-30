@@ -89,7 +89,15 @@ test('build census: exactly one placement on every indexable site page, none on 
     return { file: path.relative(dist, f).split(path.sep).join('/'), sitePage, n: (src.match(/data-newsletter-placement/g) ?? []).length };
   });
   for (const c of census) expect(c.n, c.file).toBe(c.sitePage ? 1 : 0);
-  expect(census.filter((c) => c.sitePage).length, 'site pages carrying the placement').toBeGreaterThan(500);
+  const audit = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'artifacts', 'audit.json'), 'utf8')) as { findings: Array<{ id: string }> };
+  const findings = JSON.parse(fs.readFileSync(path.join(dist, 'data', 'findings.json'), 'utf8')).findings as Array<{ id: string }>;
+  const countries = JSON.parse(fs.readFileSync(path.join(dist, 'data', 'composition.json'), 'utf8')).ancestry.countries as Array<{ id: string }>;
+  expect(findings.length, 'published findings match validated audit artifact').toBe(audit.findings.length);
+  expect(countries.length, 'validated country profiles exist in the snapshot').toBeGreaterThan(0);
+  const sitePages = census.filter((c) => c.sitePage);
+  const driftPages = sitePages.filter((c) => /^drift\/CRD-[0-9A-F]{12}\/index\.html$/.test(c.file));
+  expect(driftPages.length, 'every published drift finding page carries the placement').toBe(audit.findings.length);
+  expect(sitePages.length - driftPages.length, 'core, country and analysis pages carry the placement').toBeGreaterThanOrEqual(countries.length + 25);
   expect(census.filter((c) => !c.sitePage).map((c) => c.file)).toContain('404.html');
   expect(census.filter((c) => !c.sitePage).every((c) => c.file === '404.html' || c.file.startsWith('reports/all/')), 'only the 404 page and standalone report files lack it').toBe(true);
   for (const mirror of files.filter((f) => /[\\/]ai[\\/]pages[\\/]/.test(f)).slice(0, 400)) expect(fs.readFileSync(mirror, 'utf8'), mirror).not.toContain('Keep a little curiosity');

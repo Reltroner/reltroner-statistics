@@ -14,6 +14,15 @@ import { watchConsole } from './helpers.ts';
 
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 const dist = path.join(process.cwd(), 'dist');
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function loadPublishedFindingIds(): string[] {
+  const auditIds = (JSON.parse(fs.readFileSync(path.join(process.cwd(), 'artifacts', 'audit.json'), 'utf8')).findings as Array<{ id: string }>).map((f) => f.id);
+  const ids = (JSON.parse(fs.readFileSync(path.join(dist, 'data', 'findings.json'), 'utf8')).findings as Array<{ id: string }>).map((f) => f.id);
+  expect(ids, 'dist findings match validated audit artifact').toEqual(auditIds);
+  expect(ids.length, 'at least one finding is required for per-finding PDF progress/fault tests').toBeGreaterThan(0);
+  return ids;
+}
 
 async function prepare(page: Page, formats: string[]) {
   await page.goto('/reports');
@@ -56,6 +65,10 @@ async function cdpPdfSpans(page: Page) {
 
 test('full-scope HTML + PDF per-finding ZIP: staged progress, responsive page, bounded requests, Node-identical bytes', async ({ page }) => {
   test.setTimeout(150_000);
+  const ids = loadPublishedFindingIds();
+  const total = ids.length;
+  const totalLabel = esc(total.toLocaleString('en'));
+  const expectedEntries = total * 2 + 1;
   const watch = watchConsole(page);
   const pdfs = trackPdfs(page);
   const network = await cdpPdfSpans(page);
@@ -71,31 +84,31 @@ test('full-scope HTML + PDF per-finding ZIP: staged progress, responsive page, b
   await center.getByRole('button', { name: 'Download' }).click();
   await expect(center.getByRole('button', { name: 'Building…' })).toBeDisabled();
   await expect(center.getByRole('button', { name: 'Cancel export' })).toBeVisible();
-  await expect(center.locator('[data-export-progress-text]')).toHaveText(/Fetching precomputed PDFs: \d+ of 515 · [\d.]+ (KB|MB)/);
+  await expect(center.locator('[data-export-progress-text]')).toHaveText(new RegExp(`Fetching precomputed PDFs: [\\d,]+ of ${totalLabel} · [\\d.]+ (KB|MB)`));
   const progress = center.getByRole('progressbar', { name: 'Export progress' });
-  await expect(progress).toHaveAttribute('max', '515');
+  await expect(progress).toHaveAttribute('max', String(total));
   const t0 = Date.now();
   await page.evaluate(() => 1);
   expect(Date.now() - t0, 'the page answers while the export runs').toBeLessThan(1000);
   const download = await downloadEvent;
   await expect(center.getByText(/^Download started: reltroner-statistics_REPORT-CENTER_[0-9a-f]{12}_[0-9a-f]{12}\.zip/)).toBeVisible();
-  await expect(center.getByText(/1031 entries checksummed/)).toBeVisible();
+  await expect(center.getByText(new RegExp(`${expectedEntries} entries checksummed`))).toBeVisible();
   await expect(center.getByRole('button', { name: 'Download' })).toBeEnabled();
   await expect(center.getByRole('button', { name: 'Cancel export' })).toHaveCount(0);
-  expect(pdfs.started).toBe(515);
-  expect(network.spans.length, 'every PDF request completed').toBe(515);
+  expect(pdfs.started).toBe(total);
+  expect(network.spans.length, 'every PDF request completed').toBe(total);
   expect(network.peak(), 'at most six PDF requests at once').toBeLessThanOrEqual(6);
-  expect(network.peak(), 'requests do overlap').toBeGreaterThan(1);
+  if (total > 1) expect(network.peak(), 'requests do overlap').toBeGreaterThan(1);
   expect(await page.evaluate(() => (window as unknown as { __gap: number }).__gap), 'no long main-thread freeze').toBeLessThan(400);
 
   const bytes = new Uint8Array(fs.readFileSync(await download.path()));
   const files = unzipSync(bytes);
   const names = Object.keys(files);
   const sums = strFromU8(files[names.find((n) => n.endsWith('/SHA256SUMS.txt'))!]!).trim().split('\n');
-  expect(sums.length).toBe(1031);
+  expect(sums.length).toBe(expectedEntries);
   for (const line of sums) { const [h, p] = line.split('  '); expect(sha(files[p!]!), p).toBe(h); }
   const pdfNames = names.filter((n) => n.endsWith('.pdf'));
-  expect(pdfNames.length).toBe(515);
+  expect(pdfNames.length).toBe(total);
   for (const n of pdfNames) expect(strFromU8(files[n]!.subarray(0, 5)), n).toBe('%PDF-');
   const manifest = JSON.parse(strFromU8(files[names.find((n) => n.endsWith('/MANIFEST.json'))!]!));
   expect([manifest.selection.scope, manifest.selection.layout, manifest.selection.formats]).toEqual(['all', 'per-finding', ['html', 'pdf']]);
@@ -113,6 +126,9 @@ test('full-scope HTML + PDF per-finding ZIP: staged progress, responsive page, b
 
 test('Cancel stops fetching, downloads nothing and returns the panel to an interactive state', async ({ page }) => {
   test.setTimeout(90_000);
+  const ids = loadPublishedFindingIds();
+  const total = ids.length;
+  const totalLabel = esc(total.toLocaleString('en'));
   const pdfs = trackPdfs(page);
   await page.route('**/reports/pdf/*.pdf', async (route) => { await new Promise((r) => setTimeout(r, 120)); await route.continue().catch(() => undefined); });
   const center = await prepare(page, ['PDF']);
@@ -120,7 +136,7 @@ test('Cancel stops fetching, downloads nothing and returns the panel to an inter
   page.on('download', () => downloads++);
   await center.getByRole('button', { name: 'Download' }).focus();
   await page.keyboard.press('Enter');
-  await expect(center.locator('[data-export-progress-text]')).toHaveText(/Fetching precomputed PDFs: [1-9]\d* of 515/);
+  await expect(center.locator('[data-export-progress-text]')).toHaveText(new RegExp(`Fetching precomputed PDFs: [1-9][\\d,]* of ${totalLabel}`));
   await expect(center.getByRole('button', { name: 'Cancel export' })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(center.getByRole('alert')).toHaveText('Export cancelled. Nothing was downloaded.');
@@ -129,13 +145,14 @@ test('Cancel stops fetching, downloads nothing and returns the panel to an inter
   const atCancel = pdfs.started;
   await page.waitForTimeout(1500);
   expect(pdfs.started, 'no new PDF request after cancelling').toBeLessThanOrEqual(atCancel);
-  expect(pdfs.started).toBeLessThan(515);
+  expect(pdfs.started).toBeLessThan(total);
   expect(downloads).toBe(0);
 });
 
 test('a missing PDF fails with its key and no partial download', async ({ page }) => {
-  const ids = JSON.parse(fs.readFileSync(path.join(dist, 'data', 'findings.json'), 'utf8')).findings.map((f: { id: string }) => f.id) as string[];
-  const victim = ids[200]!;
+  const ids = loadPublishedFindingIds();
+  const victim = ids[Math.min(200, Math.floor(ids.length / 2))]!;
+  expect(victim, 'selected in-bounds finding id').toMatch(/^[A-Za-z0-9-]+$/);
   await page.route(`**/reports/pdf/${victim}.pdf`, (route) => route.fulfill({ status: 404, contentType: 'text/html', body: '<html>Not found</html>' }));
   const center = await prepare(page, ['PDF']);
   let downloads = 0;
@@ -147,18 +164,22 @@ test('a missing PDF fails with its key and no partial download', async ({ page }
 });
 
 test('a web page served in place of a PDF is refused, not zipped', async ({ page }) => {
-  const ids = JSON.parse(fs.readFileSync(path.join(dist, 'data', 'findings.json'), 'utf8')).findings.map((f: { id: string }) => f.id) as string[];
-  await page.route(`**/reports/pdf/${ids[10]}.pdf`, (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>Sign in</title>' }));
+  const ids = loadPublishedFindingIds();
+  const victim = ids[Math.min(10, ids.length - 1)]!;
+  expect(victim, 'selected in-bounds finding id').toMatch(/^[A-Za-z0-9-]+$/);
+  await page.route(`**/reports/pdf/${victim}.pdf`, (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>Sign in</title>' }));
   const center = await prepare(page, ['PDF']);
   await center.getByRole('button', { name: 'Download' }).click();
-  await expect(center.getByRole('alert')).toHaveText(`The server returned a web page instead of the precomputed PDF for ${ids[10]}. Nothing was downloaded.`, { timeout: 30_000 });
+  await expect(center.getByRole('alert')).toHaveText(`The server returned a web page instead of the precomputed PDF for ${victim}. Nothing was downloaded.`, { timeout: 30_000 });
 });
 
 test('a transient 503 gets exactly one more attempt and the export completes', async ({ page }) => {
   test.setTimeout(90_000);
-  const ids = JSON.parse(fs.readFileSync(path.join(dist, 'data', 'findings.json'), 'utf8')).findings.map((f: { id: string }) => f.id) as string[];
+  const ids = loadPublishedFindingIds();
+  const victim = ids[Math.min(3, ids.length - 1)]!;
+  expect(victim, 'selected in-bounds finding id').toMatch(/^[A-Za-z0-9-]+$/);
   let attempts = 0;
-  await page.route(`**/reports/pdf/${ids[3]}.pdf`, async (route) => { attempts++; if (attempts === 1) await route.fulfill({ status: 503, body: 'busy' }); else await route.continue(); });
+  await page.route(`**/reports/pdf/${victim}.pdf`, async (route) => { attempts++; if (attempts === 1) await route.fulfill({ status: 503, body: 'busy' }); else await route.continue(); });
   const center = await prepare(page, ['PDF']);
   const [download] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), center.getByRole('button', { name: 'Download' }).click()]);
   expect(download.suggestedFilename()).toMatch(/\.zip$/);

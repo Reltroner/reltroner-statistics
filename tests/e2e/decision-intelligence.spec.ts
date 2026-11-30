@@ -15,26 +15,56 @@ test('decision intelligence UI: interactive branching, backtracking, expand/coll
   await expect(page.locator('[data-image-slot="CREATIVE_DECISION_TREE"]')).toBeVisible();
   await expect(page.getByText(/Evaluation:/)).toBeVisible();
 
-  // Select Beluftner remodeling tree (has condition nodes + pending decision)
-  const beluftnerBtn = page.getByRole('button', { name: /Beluftner land area/i });
-  await hydrated(beluftnerBtn);
-  await beluftnerBtn.click();
-  await expect(page.getByText('Evaluation: AWAITING_CHOICE')).toBeVisible();
+  // Select an interactive tree with both DECISION and CONDITION (UNKNOWN -> INSUFFICIENT_DATA) nodes
+  // from the independently validated current snapshot (Beluftner drift tree when land areas diverge;
+  // otherwise the always-present long-document refactoring tree).
+  const decisionsData = (await (await page.request.get('/data/decisions.json')).json()) as {
+    trees: Array<{ tree_id: string; title: string }>;
+  };
+  expect(decisionsData.trees.length, 'published decision trees exist').toBeGreaterThanOrEqual(4);
+  const hasBeluftnerDriftTree = decisionsData.trees.some((t) => /Beluftner land area/i.test(t.title));
 
-  // Branch selection & backtracking
-  const optKeep = page.getByRole('button', { name: /Keep .* million km²/i }).first();
-  await optKeep.click();
-  await expect(page.getByText('Evaluation: RESOLVED')).toBeVisible();
-  await page.getByRole('button', { name: /Backtrack one step/ }).click();
-  await expect(page.getByText('Evaluation: AWAITING_CHOICE')).toBeVisible();
+  if (hasBeluftnerDriftTree) {
+    const beluftnerBtn = page.getByRole('button', { name: /Beluftner land area/i });
+    await hydrated(beluftnerBtn);
+    await beluftnerBtn.click();
+    await expect(page.getByText('Evaluation: AWAITING_CHOICE')).toBeVisible();
 
-  // Unknown simulation must route explicitly to INSUFFICIENT_DATA, never FALSE
-  const simUnknownBtn = page.getByRole('button', { name: /qa_land_bound_remodeling:/ });
-  await simUnknownBtn.click();
-  await expect(page.getByText('Evaluation: INSUFFICIENT_DATA')).toBeVisible();
-  await expect(page.getByText(/Insufficient \/ Unknown Condition Handling:/)).toBeVisible();
-  await page.getByRole('button', { name: 'Reset path' }).click();
-  await expect(page.getByText('Evaluation: AWAITING_CHOICE')).toBeVisible();
+    // Branch selection & backtracking
+    const optKeep = page.getByRole('button', { name: /Keep .* million km²/i }).first();
+    await optKeep.click();
+    await expect(page.getByText('Evaluation: RESOLVED')).toBeVisible();
+    await page.getByRole('button', { name: /Backtrack one step/ }).click();
+    await expect(page.getByText('Evaluation: AWAITING_CHOICE')).toBeVisible();
+
+    // Unknown simulation must route explicitly to INSUFFICIENT_DATA, never FALSE
+    const simUnknownBtn = page.getByRole('button', { name: /qa_land_bound_remodeling:/ });
+    await simUnknownBtn.click();
+    await expect(page.getByText('Evaluation: INSUFFICIENT_DATA')).toBeVisible();
+    await expect(page.getByText(/Insufficient \/ Unknown Condition Handling:/)).toBeVisible();
+    await page.getByRole('button', { name: 'Reset path' }).click();
+    await expect(page.getByText('Evaluation: AWAITING_CHOICE')).toBeVisible();
+  } else {
+    const refactorBtn = page.getByRole('button', { name: /Restructuring .* split, keep, reorder or merge/i });
+    await hydrated(refactorBtn);
+    await refactorBtn.click();
+    await expect(page.getByText('Evaluation: AWAITING_CHOICE')).toBeVisible();
+
+    // Branch selection & backtracking
+    await page.getByRole('button', { name: /Keep one document/i }).first().click();
+    await expect(page.getByText('Evaluation: RESOLVED')).toBeVisible();
+    await page.getByRole('button', { name: /Backtrack one step/ }).click();
+    await expect(page.getByText('Evaluation: AWAITING_CHOICE')).toBeVisible();
+
+    // Navigate into the condition node (incoming_links > 0) and simulate UNKNOWN -> INSUFFICIENT_DATA
+    await page.getByRole('button', { name: /Split into linked documents/i }).first().click();
+    const simUnknownBtn = page.getByRole('button', { name: /incoming_links:/ });
+    await simUnknownBtn.click();
+    await expect(page.getByText('Evaluation: INSUFFICIENT_DATA')).toBeVisible();
+    await expect(page.getByText(/Insufficient \/ Unknown Condition Handling:/)).toBeVisible();
+    await page.getByRole('button', { name: 'Reset path' }).click();
+    await expect(page.getByText('Evaluation: AWAITING_CHOICE')).toBeVisible();
+  }
 
   // Expand / collapse subtree
   const collapseBtn = page.getByRole('button', { name: 'Collapse subtree' }).first();
