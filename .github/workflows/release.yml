@@ -13,6 +13,11 @@ on:
         type: boolean
         required: true
         default: false
+      allow_recovery_build:
+        description: 'Explicit recovery build when live SITE_URL/build-info.json is missing or malformed (default: fail closed)'
+        type: boolean
+        required: false
+        default: false
   repository_dispatch:
     types: [reltroner-source-changed]
   schedule:
@@ -30,6 +35,10 @@ jobs:
       SITE_URL: ${{ vars.SITE_URL }}
     timeout-minutes: 45
     outputs:
+      should_build: ${{ steps.freshness.outputs.should_build }}
+      freshness_status: ${{ steps.freshness.outputs.status }}
+      production_sha: ${{ steps.freshness.outputs.production_sha }}
+      remodeling_sha: ${{ steps.freshness.outputs.remodeling_sha }}
       digest: ${{ steps.summary.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
@@ -38,46 +47,106 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - uses: actions/setup-python@v5
+      - id: freshness
+        name: Gate 0 — source-pair freshness check (live 4-tuple vs pinned upstream main)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FRESHNESS_SITE_URL: ${{ vars.SITE_URL || 'https://statistics.reltroner.com' }}
+          STATISTICS_SHA: ${{ github.sha }}
+          PROD_SHA: ${{ github.event.inputs.production_sha }}
+          DRAFT_SHA: ${{ github.event.inputs.remodeling_sha }}
+          PUBLISH_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_statistics == true }}
+          ALLOW_RECOVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_recovery_build == true }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never trust repository_dispatch event payloads as source authority; resolve upstream main via GitHub API.
+          ARGS=(--site-url "$FRESHNESS_SITE_URL" --statistics-sha "$STATISTICS_SHA" --github-output "$GITHUB_OUTPUT")
+          if [ -n "${PROD_SHA:-}" ]; then ARGS+=(--production-sha "$PROD_SHA"); fi
+          if [ -n "${DRAFT_SHA:-}" ]; then ARGS+=(--remodeling-sha "$DRAFT_SHA"); fi
+          if [ "${PUBLISH_REQUESTED:-false}" = "true" ]; then ARGS+=(--force); fi
+          if [ "${ALLOW_RECOVERY:-false}" = "true" ]; then ARGS+=(--allow-recovery-build); fi
+          node scripts/check-source-freshness.ts "${ARGS[@]}"
+      - name: Record unchanged no-op summary
+        if: steps.freshness.outputs.should_build != 'true'
+        env:
+          STATUS: ${{ steps.freshness.outputs.status }}
+          REASON: ${{ steps.freshness.outputs.reason }}
+          PROD_SHA: ${{ steps.freshness.outputs.production_sha }}
+          DRAFT_SHA: ${{ steps.freshness.outputs.remodeling_sha }}
+        shell: bash
+        run: |
+          {
+            echo "### Analysis release — ${STATUS}"
+            echo "- statistics_commit: ${GITHUB_SHA}"
+            echo "- production: ${PROD_SHA}"
+            echo "- remodeling: ${DRAFT_SHA}"
+            echo "- reason: ${REASON}"
+            echo "- No rebuild or deployment was performed."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.freshness.outputs.should_build == 'true'
+        uses: actions/setup-python@v5
         with:
           python-version: '3.13'
           cache: pip
           cache-dependency-path: analytics/python/requirements.lock
-      - run: python -m pip install --require-hashes -r analytics/python/requirements.lock
+      - if: steps.freshness.outputs.should_build == 'true'
+        run: python -m pip install --require-hashes -r analytics/python/requirements.lock
       - name: Restore immutable Git object cache
+        if: steps.freshness.outputs.should_build == 'true'
         uses: actions/cache@v4
         with:
           path: .cache/github
           key: github-objects-${{ github.run_id }}
           restore-keys: github-objects-
       - name: Gate 1 — unit tests and contracts
+        if: steps.freshness.outputs.should_build == 'true'
         run: npm test && npm run schemas:check
       - name: Gate 2 — read-only pipeline through the GitHub API (pinned SHAs)
+        if: steps.freshness.outputs.should_build == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELTRONER_PYTHON: python
-          PROD_SHA: ${{ github.event.inputs.production_sha }}
-          DRAFT_SHA: ${{ github.event.inputs.remodeling_sha }}
+          PINNED_PROD_SHA: ${{ steps.freshness.outputs.production_sha }}
+          PINNED_DRAFT_SHA: ${{ steps.freshness.outputs.remodeling_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          ARGS=()
-          if [ -n "${PROD_SHA:-}" ]; then ARGS+=(--production-sha "$PROD_SHA"); fi
-          if [ -n "${DRAFT_SHA:-}" ]; then ARGS+=(--remodeling-sha "$DRAFT_SHA"); fi
-          node scripts/pipeline.ts "${ARGS[@]}"
+          node scripts/pipeline.ts --production-sha "$PINNED_PROD_SHA" --remodeling-sha "$PINNED_DRAFT_SHA"
       - name: Gate 3 — Python tests and type check
+        if: steps.freshness.outputs.should_build == 'true'
         env:
           RELTRONER_PYTHON: python
         run: npm run test:py && npm run typecheck
-      - run: npx playwright install --with-deps chromium
+      - if: steps.freshness.outputs.should_build == 'true'
+        run: npx playwright install --with-deps chromium
       - name: Gate 4 — static build with PDFs, CSP and link validation
+        if: steps.freshness.outputs.should_build == 'true'
         run: npm run build
       - name: Gate 4b — Pages Functions bundle and workerd runtime (/api/v1/* and /mcp)
+        if: steps.freshness.outputs.should_build == 'true'
         run: npm run verify:runtime
       - name: Gate 5 — browser tests
+        if: steps.freshness.outputs.should_build == 'true'
         run: npm run test:e2e
+      - name: Gate 5b — verify pinned source pair did not become stale during build
+        if: steps.freshness.outputs.should_build == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PINNED_PROD_SHA: ${{ steps.freshness.outputs.production_sha }}
+          PINNED_DRAFT_SHA: ${{ steps.freshness.outputs.remodeling_sha }}
+          PROD_PINNED: ${{ steps.freshness.outputs.production_pinned }}
+          DRAFT_PINNED: ${{ steps.freshness.outputs.remodeling_pinned }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARGS=(--verify-not-stale --manifest artifacts/manifest.json --production-sha "$PINNED_PROD_SHA" --remodeling-sha "$PINNED_DRAFT_SHA")
+          if [ "${PROD_PINNED:-false}" = "true" ]; then ARGS+=(--production-pinned); fi
+          if [ "${DRAFT_PINNED:-false}" = "true" ]; then ARGS+=(--remodeling-pinned); fi
+          node scripts/check-source-freshness.ts "${ARGS[@]}"
       - id: summary
         name: Release summary
+        if: steps.freshness.outputs.should_build == 'true'
         shell: bash
         run: |
           DIGEST=$(node -e "console.log(require('./artifacts/manifest.json').semantic_digest)")
@@ -88,13 +157,15 @@ jobs:
             echo "- All gates passed. This artifact is a build, not a deployment."
           } >> "$GITHUB_STEP_SUMMARY"
       - name: RC-DEPLOY-01 — preserve visual acceptance screenshots
+        if: steps.freshness.outputs.should_build == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: statistics-visual-acceptance-${{ github.run_id }}
           path: artifacts/visual-acceptance/
           retention-days: 14
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - if: steps.freshness.outputs.should_build == 'true'
+        uses: actions/upload-artifact@v4
         with:
           name: analysis-release-${{ github.run_id }}
           path: |
@@ -105,7 +176,7 @@ jobs:
   publish:
     name: Publish to Cloudflare Pages
     needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_statistics == true && github.ref == 'refs/heads/main' && vars.CLOUDFLARE_PAGES_PROJECT == 'reltroner-statistics' && (vars.SITE_URL == 'https://reltroner-statistics.pages.dev' || vars.SITE_URL == 'https://statistics.reltroner.com')
+    if: needs.build.outputs.should_build == 'true' && github.event_name == 'workflow_dispatch' && inputs.publish_statistics == true && github.ref == 'refs/heads/main' && vars.CLOUDFLARE_PAGES_PROJECT == 'reltroner-statistics' && (vars.SITE_URL == 'https://reltroner-statistics.pages.dev' || vars.SITE_URL == 'https://statistics.reltroner.com')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
@@ -170,7 +241,7 @@ jobs:
   not-configured:
     name: Publication held — explicit authorization required
     needs: build
-    if: github.event_name != 'workflow_dispatch' || inputs.publish_statistics != true || vars.CLOUDFLARE_PAGES_PROJECT != 'reltroner-statistics' || (vars.SITE_URL != 'https://reltroner-statistics.pages.dev' && vars.SITE_URL != 'https://statistics.reltroner.com')
+    if: needs.build.outputs.should_build == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish_statistics != true || vars.CLOUDFLARE_PAGES_PROJECT != 'reltroner-statistics' || (vars.SITE_URL != 'https://reltroner-statistics.pages.dev' && vars.SITE_URL != 'https://statistics.reltroner.com'))
     runs-on: ubuntu-latest
     steps:
       - run: |
