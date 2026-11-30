@@ -9,6 +9,7 @@ import {
   CALC_MODES, DIMENSIONS, FORMULAS, LIMITS, PLANET_ID, RUBRIC, SCENARIO_INDICATORS, SCENARIO_NAMES, evaluate, modeOf, rubricEvidence, show,
   type AlternativeId, type CalcChart, type CalcMode, type CalcOutcome, type CalcRequest, type CalcResult, type CalcTable, type CriterionId, type Dimension, type FormulaId, type ScenarioIndicator, type ShareFormula, type SourceRef,
 } from '../../domain/calculator.ts';
+import { spatialRecordSide } from '../../domain/composition.ts';
 import { exportFilename, resultToCsv, resultToJson } from '../../engine/calculator/export.ts';
 import { HANDOFF_PATH, sessionStore, takeHandoff, writeHandoff } from '../../engine/calculator/handoff.ts';
 import { statusTone, tickValue } from '../../lib/format.ts';
@@ -21,7 +22,20 @@ const CALC_FORMULAS = (Object.keys(FORMULAS) as FormulaId[]).filter((f): f is Ca
 const SHARE_DIMENSION: Readonly<Record<ShareFormula, Dimension>> = { population_x_ancestry_share: 'ancestry', population_x_habitat_share: 'habitat', land_area_x_footprint_share: 'surface' };
 const isShare = (f: CalcFormula): f is ShareFormula => f in SHARE_DIMENSION;
 const INDICATOR_LABEL: Readonly<Record<ScenarioIndicator, string>> = { population: 'Population', gdp_usd: 'Nominal GDP', gdp_per_capita: 'GDP per capita' };
-const DIMENSION_LABEL: Readonly<Record<Dimension, string>> = { ancestry: 'Primary ancestry (production main)', habitat: 'Principal home habitats (remodeling main)', surface: 'Terrestrial surface footprint (remodeling main)' };
+function dimensionLabel(index: AgentIndex | null, d: Dimension): string {
+  if (d === 'ancestry') return 'Primary ancestry (production main)';
+  const auth = index?.composition.spatial.authority;
+  const suffix = auth === 'PRODUCTION_MAIN' ? 'production main' : auth === 'MIXED_PRODUCTION_AND_REMODELING' ? 'production & remodeling main' : 'remodeling main';
+  return d === 'habitat' ? `Principal home habitats (${suffix})` : `Terrestrial surface footprint (${suffix})`;
+}
+function spatialRoleHint(index: AgentIndex | null, dimension: Dimension, entityId: string): string {
+  if (dimension === 'ancestry') return 'production main (canon)';
+  const s = index?.composition.spatial.countries.find((x) => x.id === entityId);
+  const side = s ? spatialRecordSide(s) : 'none';
+  if (side === 'production') return 'production main (canon)';
+  if (side === 'remodeling') return 'remodeling main (proposed, not production canon)';
+  return 'not assigned in pinned sources';
+}
 /** Plain arithmetic on numbers the user enters: field keys are the request members. */
 const PLAIN_FIELDS: Readonly<Record<string, ReadonlyArray<{ key: string; label: string; hint: string }>>> = {
   percent_change: [{ key: 'base', label: 'Base value', hint: 'Must not be zero.' }, { key: 'next', label: 'New value', hint: '' }],
@@ -455,7 +469,7 @@ export default function CalculatorWorkspace() {
             </Field>
             {isShare(c.formula) && (
               <>
-                <Field id={id('entity')} label="Nation" hint={`Source role: ${calcDimension === 'ancestry' ? 'production main (canon)' : 'remodeling main (proposed, not production canon)'} · Year 0`}>
+                <Field id={id('entity')} label="Nation" hint={`Source role: ${spatialRoleHint(index, calcDimension, c.entity)} · Year 0`}>
                   {select('entity', c.entity, entitiesFor(index, calcDimension), (v) => edit('calculate', { entity: v, share: '' }))}
                 </Field>
                 <Field id={id('category')} label="Category" hint={sourceShare ? `Source share: ${show(sourceShare.pct, '%')}` : 'Not assigned for this nation (unknown, not zero).'}>
@@ -474,7 +488,7 @@ export default function CalculatorWorkspace() {
             {c.formula === 'weighted_composition' && (
               <>
                 <Field id={id('dimension')} label="Composition" hint="Land-area and resident denominators are never mixed.">
-                  {select('dimension', c.dimension, (Object.keys(DIMENSIONS) as Dimension[]).map((d) => ({ id: d, name: DIMENSION_LABEL[d] })), (v) => setComposition(v as Dimension, c.entity))}
+                  {select('dimension', c.dimension, (Object.keys(DIMENSIONS) as Dimension[]).map((d) => ({ id: d, name: dimensionLabel(index, d) })), (v) => setComposition(v as Dimension, c.entity))}
                 </Field>
                 <Field id={id('entity')} label="Nation" hint="Every share must be entered; together they must total 100%.">
                   {select('entity', c.entity, entitiesFor(index, c.dimension), (v) => setComposition(c.dimension, v))}

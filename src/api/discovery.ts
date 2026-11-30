@@ -78,7 +78,7 @@ export function aiContext(coverage: Coverage) {
     schema_version: 'rs-ai-context.v1',
     subject: 'Asthortera, the fictional world of Reltroner Studio, as measured by Reltroner Statistics.',
     what_this_site_holds: [
-      `Year 0 source values for ${coverage.statistics.entities} statistical entities across ${coverage.statistics.indicators} indicators (NCCM ${coverage.model_version ?? 'model'}), with primary ancestry for ${coverage.statistics.ancestry_nations_assigned} nations and Spatial 3D composition proposals for ${coverage.statistics.spatial_nations}.`,
+      `Year 0 source values for ${coverage.statistics.entities} statistical entities across ${coverage.statistics.indicators} indicators (NCCM ${coverage.model_version ?? 'model'}), with primary ancestry for ${coverage.statistics.ancestry_nations_assigned} nations and Spatial 3D composition for ${coverage.statistics.spatial_nations} nations.`,
       `${coverage.narrative.entities} source-grounded narrative entities, ${coverage.narrative.relationships_verified_or_declared} verified or declared relationships, ${coverage.narrative.audit_findings} narrative audit findings and ${coverage.narrative.opportunities} story opportunities.`,
       `A typed knowledge graph (${coverage.graph.nodes} nodes, ${coverage.graph.edges} edges), ${coverage.drift.findings} production-versus-remodeling drift findings and ${coverage.decisions.trees} decision trees.`,
       `A deterministic calculator with ${Object.keys(FORMULAS).length} allowlisted formulas: conditional projections and backcasts up to ${CALC_LIMITS.MAX_PERIODS} years, scenario comparison, sensitivity sweeps and one weighted rubric (${RUBRIC.id}).`,
@@ -154,7 +154,7 @@ ${MCP_TOOLS.map((t) => `- ${t.name} — ${concise(t.description)}.`).join('\n')}
 ## Published data files
 
 - ${SITE}/data/assistant-index.json — Year 0 values, composition, narrative entities and relationships (${coverage.statistics.year0_values} values, ${coverage.narrative.entities} entities)
-- ${SITE}/data/composition.json — primary ancestry (production) and Spatial 3D composition (remodeling, PROPOSED)
+- ${SITE}/data/composition.json — primary ancestry (production) and Spatial 3D composition (resolved dynamically per nation from production canon or remodeling PROPOSED)
 - ${SITE}/data/graph.json — knowledge graph (${coverage.graph.nodes} nodes, ${coverage.graph.edges} edges)
 - ${SITE}/data/findings.json — source drift findings (${coverage.drift.findings})
 - ${SITE}/data/creative.json — narrative audit, opportunities, refactoring plans, scenarios

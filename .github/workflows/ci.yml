@@ -187,6 +187,14 @@ jobs:
           CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
           SITE_URL: ${{ vars.SITE_URL }}
         run: node scripts/guard-pages-target.ts
+      - name: Phase C.0 — enforce current Statistics, Studio and Remodeling main identities before upload
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          EXPECTED_SHA: ${{ github.sha }}
+        shell: bash
+        run: node scripts/check-source-freshness.ts --verify-publish-eligible --site-url "$SITE_URL" --pages-project "$CLOUDFLARE_PAGES_PROJECT" --expected-sha "$EXPECTED_SHA" --build-info dist/build-info.json --manifest artifacts/manifest.json --artifacts-dir artifacts
       - name: Deploy verified static artifact to Statistics Pages only
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

@@ -182,7 +182,7 @@ export function pageOperations({ readPage, get }: Deps) {
     });
     return out;
   };
-  const withheld = (d: PageData, policy: string) => policy === 'production_only' && (d.source_role === 'remodeling' || d.source_role === 'mixed' && d.status === 'PROPOSED');
+  const withheld = (d: PageData, policy: string) => policy === 'production_only' && (d.source_role === 'remodeling' || (d.source_role === 'mixed' && (d.status === 'PROPOSED' || d.status === 'MIXED')));
   const pageLimitations = (m: PageContext) => [
     `Coverage ${m.coverage.status}.${m.coverage.not_captured.length ? ` Not captured: ${m.coverage.not_captured.slice(0, 4).join(' ')}${m.coverage.not_captured.length > 4 ? ` (+${m.coverage.not_captured.length - 4} more)` : ''}` : ''}`,
     ...m.limitations, PAGE_DATA,

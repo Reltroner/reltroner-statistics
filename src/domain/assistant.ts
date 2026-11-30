@@ -14,7 +14,7 @@
  */
 import { formatBac } from './calendar.ts';
 import { PLANET_ID, RUBRIC, SCENARIO_NAMES, evaluate, modeOf, show, type CalcMode, type CalcRequest, type CalcResult, type ScenarioIndicator, type SourceAnchor, type SourceRef } from './calculator.ts';
-import type { Composition, ShareRow } from './composition.ts';
+import { spatialLandPair, spatialRecordSide, spatialRecordSource, spatialShareStatus, type Composition, type ShareRow } from './composition.ts';
 
 export type EvidenceStatus = 'CANON_OBSERVED' | 'CANON_DERIVED' | 'MODEL_ESTIMATE' | 'SCENARIO' | 'PROPOSED' | 'INSUFFICIENT_DATA' | 'SOURCE_MATCH' | 'CANDIDATE';
 export type AnswerIntent = 'ANCESTRY' | 'SPATIAL' | 'INDICATOR' | 'NARRATIVE' | 'ROUTE' | 'UNSUPPORTED' | 'EMPTY' | 'CALCULATOR';
@@ -230,10 +230,16 @@ function ancestryAnswer(index: AgentIndex, question: string, q: string, named: A
 
 function spatialAnswer(index: AgentIndex, question: string, q: string, named: Array<{ id: string; name: string }>): AgentAnswer {
   const comp = index.composition;
-  const src = comp.sources.remodeling;
-  const b = new Builder(question, 'SPATIAL', 'Spatial 3D composition · Year 0 (remodeling main)');
-  if (!src || !comp.spatial.countries.length) {
-    b.say('The index holds no Spatial 3D records: the pinned remodeling source carries none.', 'INSUFFICIENT_DATA');
+  const auth = comp.spatial.authority;
+  const headingSuffix = auth === 'PRODUCTION_MAIN'
+    ? 'production main'
+    : auth === 'MIXED_PRODUCTION_AND_REMODELING'
+      ? 'production & remodeling main'
+      : 'remodeling main';
+  const b = new Builder(question, 'SPATIAL', `Spatial 3D composition · Year 0 (${headingSuffix})`);
+  const hasAny = comp.spatial.coverage.surface_assigned + comp.spatial.coverage.habitat_assigned > 0;
+  if (!comp.spatial.countries.length || !hasAny) {
+    b.say('The index holds no assigned Spatial 3D records in either pinned source.', 'INSUFFICIENT_DATA');
     return b.done(['/statistics/spatial']);
   }
   const wantsSurface = has(q, SURFACE_TERMS);
@@ -241,31 +247,59 @@ function spatialAnswer(index: AgentIndex, question: string, q: string, named: Ar
   const both = wantsSurface === wantsHabitat;
   const habitatKeys = Object.entries(HABITAT_CATEGORY).filter(([, t]) => has(q, t)).map(([k]) => k);
   const targets = named.length ? named : [];
+  let sawProduction = false;
+  let sawRemodeling = false;
   if (!targets.length) {
-    b.say(`Spatial 3D composition is assigned for ${comp.spatial.coverage.surface_assigned} nations (surface footprint) and ${comp.spatial.coverage.habitat_assigned} nations (home habitats). Name a nation for its values.`, 'PROPOSED',
-      b.cite({ title: 'NCCM V6.5 · remodeling main', url: blobUrl(src), detail: `countries_14 / countries_5 .spatial_3d_canon · ${src.commit_sha.slice(0, 12)}` }));
+    const primarySrc = auth === 'PRODUCTION_MAIN' ? comp.sources.production : comp.sources.remodeling ?? comp.sources.production;
+    const overviewStatus: EvidenceStatus = auth === 'PRODUCTION_MAIN' ? 'CANON_OBSERVED' : 'PROPOSED';
+    if (auth === 'PRODUCTION_MAIN') sawProduction = true;
+    else if (auth === 'MIXED_PRODUCTION_AND_REMODELING') { sawProduction = true; sawRemodeling = true; }
+    else sawRemodeling = true;
+    b.say(`Spatial 3D composition is assigned for ${comp.spatial.coverage.surface_assigned} nations (surface footprint) and ${comp.spatial.coverage.habitat_assigned} nations (home habitats). Name a nation for its values.`, overviewStatus,
+      b.cite({ title: `NCCM V6.5 · ${primarySrc.side} main`, url: blobUrl(primarySrc), detail: `countries_14 / countries_5 .spatial_3d_canon · ${primarySrc.commit_sha.slice(0, 12)}` }));
   }
   for (const n of targets) {
     const c = comp.spatial.countries.find((x) => x.id === n.id);
     if (!c) {
-      b.say(`${n.name}: no remodeling record.`, 'INSUFFICIENT_DATA');
+      b.say(`${n.name}: no Spatial 3D record in the pinned sources.`, 'INSUFFICIENT_DATA');
       continue;
     }
-    const cite = b.cite({ title: `${c.name} · NCCM V6.5 remodeling main`, url: blobUrl(src), detail: `${c.pointer}.spatial_3d_canon · ${src.commit_sha.slice(0, 12)}` });
+    const side = spatialRecordSide(c);
+    const src = spatialRecordSource(comp, c);
+    if (side === 'none' || !src) {
+      b.say(`${c.name}: Spatial 3D composition is not assigned in either pinned source (unknown, not zero).`, 'INSUFFICIENT_DATA');
+      continue;
+    }
+    if (side === 'production') sawProduction = true;
+    else sawRemodeling = true;
+    const shareStatus = spatialShareStatus(c);
+    const cite = b.cite({ title: `${c.name} · NCCM V6.5 ${side} main`, url: blobUrl(src), detail: `${c.pointer}.spatial_3d_canon · ${src.commit_sha.slice(0, 12)}` });
     if (both || wantsSurface) {
       if (c.surface_status !== 'ASSIGNED') b.say(`${c.name}: the terrestrial surface footprint is not assigned (not zero).`, 'INSUFFICIENT_DATA', cite);
-      else b.say(`${c.name} terrestrial surface footprint, share of ${c.land_area_million_km2 === null ? 'national land (area not assigned)' : `${num(c.land_area_million_km2)} million km² of national land`}: ${c.surface.map((r) => `${r.label} ${pct(r.pct)}${r.area_million_km2 === null ? '' : ` (${num(r.area_million_km2)} million km²)`}`).join('; ')}.`, 'PROPOSED', cite);
+      else b.say(`${c.name} terrestrial surface footprint, share of ${c.land_area_million_km2 === null ? 'national land (area not assigned)' : `${num(c.land_area_million_km2)} million km² of national land`}: ${c.surface.map((r) => `${r.label} ${pct(r.pct)}${r.area_million_km2 === null ? '' : ` (${num(r.area_million_km2)} million km²)`}`).join('; ')}.`, shareStatus, cite);
     }
     if (both || wantsHabitat) {
       const rows = habitatKeys.length ? c.habitats.filter((r) => habitatKeys.includes(r.key)) : c.habitats;
       if (c.habitat_status !== 'ASSIGNED') b.say(`${c.name}: principal home habitats are not assigned (not zero).`, 'INSUFFICIENT_DATA', cite);
-      else b.say(`${c.name} principal home habitats, share of ${num(c.population_billion)} B unique usual residents: ${rows.map((r) => `${r.label} ${pct(r.pct)} (${num(r.absolute_billion)} B)`).join('; ')}.`, 'PROPOSED', cite);
+      else b.say(`${c.name} principal home habitats, share of ${num(c.population_billion)} B unique usual residents: ${rows.map((r) => `${r.label} ${pct(r.pct)} (${num(r.absolute_billion)} B)`).join('; ')}.`, shareStatus, cite);
     }
-    if (c.production_land_area_million_km2 !== null && c.land_area_million_km2 !== null && c.production_land_area_million_km2 !== c.land_area_million_km2) {
-      b.say(`${c.name}'s land area is ${num(c.production_land_area_million_km2)} million km² in production main and ${num(c.land_area_million_km2)} million km² in remodeling main; spatial areas use the remodeling value only.`, 'PROPOSED', cite);
+    const landPair = spatialLandPair(c);
+    if (landPair.production !== null && landPair.remodeling !== null && landPair.production !== landPair.remodeling) {
+      b.say(`${c.name}'s land area is ${num(landPair.production)} million km² in production main and ${num(landPair.remodeling)} million km² in remodeling main; spatial areas use the ${side} value only.`, side === 'production' ? 'CANON_OBSERVED' : 'PROPOSED', cite);
+    }
+    if (side === 'production' && c.remodeling?.status === 'DIFFERENT' && comp.sources.remodeling) {
+      const rSrc = comp.sources.remodeling;
+      const rCite = b.cite({ title: `${c.name} · NCCM V6.5 remodeling main (proposal)`, url: blobUrl(rSrc), detail: `${c.pointer}.spatial_3d_canon · ${rSrc.commit_sha.slice(0, 12)}` });
+      b.say(`${c.name} also has a differing Spatial 3D proposal in remodeling main; the production canon values stand and remodeling proposals are never mixed into canon.`, 'PROPOSED', rCite);
     }
   }
-  b.a.limitations.push('Spatial 3D values are creator-ratified inside remodeling main and not published to Studio production.');
+  if (sawProduction && sawRemodeling) {
+    b.a.limitations.push('Spatial 3D authority is mixed in this snapshot: records present in production main are canon (CANON_OBSERVED / CANON_DERIVED), while records present only in remodeling main are PROPOSED and not published Studio canon.');
+  } else if (sawProduction) {
+    b.a.limitations.push('Spatial 3D values shown above are read from production main (CANON_OBSERVED shares, CANON_DERIVED quantities). A production main commit does not prove live Studio deployment (DEPLOYMENT_UNVERIFIED).');
+  } else {
+    b.a.limitations.push('Spatial 3D values are creator-ratified inside remodeling main and not published to Studio production.');
+  }
   b.a.limitations.push('Surface shares use national terrestrial land; habitat shares use unique usual residents; neither is urbanization. Polygons, km³ volumes, marine residence by depth and habitat capacity are unassigned, not zero.');
   return b.done(['/statistics/spatial', '/statistics/species']);
 }
@@ -504,7 +538,8 @@ export function answerQuestion(index: AgentIndex, rawQuestion: string): AgentAns
   if (statIntent && (named.length || planet)) {
     const b = new Builder(question, 'UNSUPPORTED', 'No source value for this statistic');
     b.say(`The evidence index holds no statistic matching this question for ${[...named.map((n) => n.name), ...(planet ? ['Asthortera'] : [])].join(', ')}. No value is estimated or borrowed from another indicator.`, 'INSUFFICIENT_DATA');
-    b.a.limitations.push(`Indexed Year 0 indicators: ${index.indicators.map((i) => i.label).join(', ')}; plus primary ancestry (production) and Spatial 3D composition (remodeling).`);
+    const spatialLabel = index.composition.spatial.authority === 'PRODUCTION_MAIN' ? 'production' : index.composition.spatial.authority === 'MIXED_PRODUCTION_AND_REMODELING' ? 'production & remodeling' : 'remodeling';
+    b.a.limitations.push(`Indexed Year 0 indicators: ${index.indicators.map((i) => i.label).join(', ')}; plus primary ancestry (production) and Spatial 3D composition (${spatialLabel}).`);
     return b.done(['/statistics', '/countries', '/methodology']);
   }
   const narrative = narrativeAnswer(index, question, q);

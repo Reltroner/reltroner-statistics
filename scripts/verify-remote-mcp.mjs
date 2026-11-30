@@ -143,13 +143,23 @@ try {
       return mcp;
     };
 
+    const composition = await http('/data/composition.json');
+    assert.equal(composition.status, 200, '/data/composition.json did not return 200');
+    const spatialAuth = composition.body.spatial?.authority;
+    const expectedSpatialRole = spatialAuth === 'PRODUCTION_MAIN'
+      ? 'production'
+      : spatialAuth === 'MIXED_PRODUCTION_AND_REMODELING'
+        ? 'mixed'
+        : 'remodeling';
+    const expectedSpatialStatus = composition.body.spatial?.status ?? 'PROPOSED';
+
     const resolved = await get('/api/v1/pages/resolve?url=' + encodeURIComponent(url),
       { url }, 'resolve_statistics_page');
     assert.equal(resolved.result_status, 'OK');
     assert.equal(resolved.data.resolution?.page_id, path, 'Spatial URL resolved to a different page');
-    assert.equal(resolved.data.page?.source_role, 'remodeling', 'Spatial must remain remodeling');
+    assert.equal(resolved.data.page?.source_role, expectedSpatialRole, 'Spatial source_role diverged from published composition authority');
     assert.equal(resolved.data.page?.coverage, 'FULL', 'Spatial semantic coverage unexpectedly changed');
-    ok('PAGE_URL_EXACT_RESOLUTION', path);
+    ok('PAGE_URL_EXACT_RESOLUTION', { path, source_role: expectedSpatialRole });
 
     const context = await get('/api/v1/pages/context?path=' + encodeURIComponent(path),
       { path }, 'read_statistics_page');
@@ -159,8 +169,8 @@ try {
     for (const dataId of ['data-spatial-home-habitat', 'data-spatial-surface-footprint']) {
       const table = context.data.data?.find((x) => x.data_id === dataId);
       assert.ok(table, 'Missing spatial table ' + dataId);
-      assert.equal(table.source_role, 'remodeling');
-      assert.equal(table.status, 'PROPOSED');
+      assert.equal(table.source_role, expectedSpatialRole);
+      assert.equal(table.status, expectedSpatialStatus);
     }
     ok('PAGE_CONTEXT_PROVENANCE_AND_TWO_DENOMINATORS');
 
@@ -198,19 +208,34 @@ try {
         { path, section }, 'read_statistics_section');
       assert.equal(r.result_status, 'OK');
       assert.equal(r.data.data_id, section);
-      assert.equal(r.data.status, 'PROPOSED');
+      assert.equal(r.data.status, expectedSpatialStatus);
       assert.ok(Array.isArray(r.data.rows) && r.data.rows.length > 0);
-      assert.equal(r.data.source_role, 'remodeling');
+      assert.equal(r.data.source_role, expectedSpatialRole);
       assert.ok(typeof r.data.denominator === 'string' && r.data.denominator.length > 10);
     }
     ok('PAGE_SECTIONS_REAL_DATA_AND_REST_MCP_PARITY');
 
-    const restricted = envelope(await client.callTool({
-      name: 'read_statistics_section',
-      arguments: { path, section: 'data-spatial-home-habitat', source_policy: 'production_only' },
-    }), 'read_statistics_section');
-    assert.equal(restricted.data.withheld_by_source_policy, true);
-    assert.deepEqual(restricted.data.rows, []);
+    if (expectedSpatialRole === 'production') {
+      const allowed = envelope(await client.callTool({
+        name: 'read_statistics_section',
+        arguments: { path, section: 'data-spatial-home-habitat', source_policy: 'production_only' },
+      }), 'read_statistics_section');
+      assert.ok(!allowed.data.withheld_by_source_policy && Array.isArray(allowed.data.rows) && allowed.data.rows.length > 0,
+        'Production-authoritative spatial section must remain readable under production_only');
+      const restricted = envelope(await client.callTool({
+        name: 'read_statistics_section',
+        arguments: { path: '/creative/remodel/', section: 'data-remodel-scenarios', source_policy: 'production_only' },
+      }), 'read_statistics_section');
+      assert.equal(restricted.data.withheld_by_source_policy, true);
+      assert.deepEqual(restricted.data.rows, []);
+    } else {
+      const restricted = envelope(await client.callTool({
+        name: 'read_statistics_section',
+        arguments: { path, section: 'data-spatial-home-habitat', source_policy: 'production_only' },
+      }), 'read_statistics_section');
+      assert.equal(restricted.data.withheld_by_source_policy, true);
+      assert.deepEqual(restricted.data.rows, []);
+    }
     ok('PAGE_PROPOSED_WITHHELD_WHEN_PRODUCTION_ONLY');
 
     const missing = envelope(await client.callTool({

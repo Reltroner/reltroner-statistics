@@ -9,6 +9,7 @@
 import type { AgentFact, AgentIndex, AgentNarrative, AgentRelation } from '../domain/assistant.ts';
 import { formatBac } from '../domain/calendar.ts';
 import { evaluate, type CalcRequest, type SourceAnchor } from '../domain/calculator.ts';
+import { spatialDerivedStatus, spatialRecordAuthority, spatialRecordSide, spatialRecordSource, spatialShareStatus } from '../domain/composition.ts';
 import type { CreativeArtifact } from '../domain/creative.ts';
 import { composeExplorations, pointsFromFindings, pointsFromRelations, pointsFromStatistics, type ExplorationAnchor, type ExplorationResult } from '../domain/exploration.ts';
 import { DEFAULT_IMPACT_TYPES, DEPENDENCY_STATUSES, NARRATIVE_IMPACT_TYPES, traverseImpact, type GraphEdge, type KnowledgeGraph } from '../domain/graph.ts';
@@ -170,18 +171,29 @@ export function createService(load: Loader, readPage?: PageReader) {
     const a = comp.ancestry.countries.find((x) => x.id === entityId);
     const s = comp.spatial.countries.find((x) => x.id === entityId);
     const prod = comp.sources.production;
-    const draft = comp.sources.remodeling;
     const cite = (id: string, status: string, src: typeof prod, pointer: string) => c.add({ id, kind: 'SOURCE_VALUE', status, repository: src.repository, commit_sha: src.commit_sha, path: src.path, pointer, line: null, quote: null, url: blob(src.repository, src.commit_sha, src.path) });
+    const spatialSide = s ? spatialRecordSide(s) : 'none';
+    const spatialSrc = s ? spatialRecordSource(comp, s) : null;
+    const spatialStatus = s ? spatialShareStatus(s) : 'INSUFFICIENT_DATA';
+    const spatialDerived = s ? spatialDerivedStatus(s) : 'INSUFFICIENT_DATA';
+    const spatialNote = spatialSide === 'production'
+      ? 'From production main: CANON_OBSERVED shares and CANON_DERIVED quantities; a production main commit does not prove live Studio deployment.'
+      : 'From remodeling main: ratified in the remodeling workspace, not published production canon.';
     return {
       primary_ancestry: !a ? null : a.status !== 'ASSIGNED'
         ? { status: 'INSUFFICIENT_DATA', note: 'National primary ancestry shares are not assigned in production main (unknown, not zero).', rows: [] }
         : { status: 'CANON_OBSERVED', derived_status: 'CANON_DERIVED', denominator: `${a.population_billion} billion residents (production main, Year 0)`, note: 'Primary ancestry is not a biological species classification.', evidence_id: cite(`composition:${entityId}:ancestry`, 'CANON_OBSERVED', prod, `${a.pointer}.ancestry_primary_pct`), rows: a.rows.map((r) => ({ category: r.key, label: r.label, share_pct: r.pct, residents_billion: r.absolute_billion })) },
-      spatial_3d: !s || !draft ? null : {
-        status: 'PROPOSED', note: 'From remodeling main: ratified in the remodeling workspace, not published production canon.',
-        evidence_id: cite(`composition:${entityId}:spatial`, 'PROPOSED', draft, `${s.pointer}.spatial_3d_canon`),
+      spatial_3d: !s || spatialSide === 'none' || !spatialSrc ? null : {
+        status: spatialStatus,
+        ...(spatialSide === 'production' ? { derived_status: spatialDerived } : {}),
+        authority: spatialRecordAuthority(s),
+        source_side: spatialSide,
+        note: spatialNote,
+        evidence_id: cite(`composition:${entityId}:spatial`, spatialStatus, spatialSrc, `${s.pointer}.spatial_3d_canon`),
         home_habitats: s.habitat_status !== 'ASSIGNED' ? null : { denominator: `${s.population_billion} billion unique usual residents`, rows: s.habitats.map((r) => ({ category: r.key, label: r.label, share_pct: r.pct, residents_billion: r.absolute_billion })) },
         surface_footprint: s.surface_status !== 'ASSIGNED' ? null : { denominator: s.land_area_million_km2 === null ? 'national land area not assigned' : `${s.land_area_million_km2} million km² of national terrestrial land`, rows: s.surface.map((r) => ({ category: r.key, label: r.label, share_pct: r.pct, area_million_km2: r.area_million_km2 })) },
         unassigned_geometry: s.geometry.filter((g) => g.status === 'UNASSIGNED').map((g) => g.label),
+        ...(spatialSide === 'production' && s.remodeling?.status === 'DIFFERENT' ? { remodeling_proposal: { status: 'PROPOSED', note: 'Remodeling main carries a differing proposal; production canon stands.', land_area_million_km2: s.remodeling.land_area_million_km2, population_billion: s.remodeling.population_billion } } : {}),
       },
     };
   };

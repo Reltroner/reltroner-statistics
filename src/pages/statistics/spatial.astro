@@ -9,14 +9,32 @@ const data = getComposition();
 const s = data.spatial;
 const dims = chartDims(['spatial-']);
 const rel = s.countries.find((c) => c.name === 'Reltronland');
+const eyebrowSide = s.authority === 'PRODUCTION_MAIN' ? 'Production' : s.authority === 'MIXED_PRODUCTION_AND_REMODELING' ? 'Production & Remodeling' : 'Remodeling';
+const pageSources = (s.authority === 'PRODUCTION_MAIN'
+  ? ['production', 'model', 'statistics']
+  : s.authority === 'MIXED_PRODUCTION_AND_REMODELING'
+    ? ['production', 'remodeling', 'model', 'statistics']
+    : ['remodeling', 'model', 'statistics']) as Array<'production' | 'remodeling' | 'model' | 'statistics'>;
+const authorityDesc = s.authority === 'PRODUCTION_MAIN'
+  ? 'from production main'
+  : s.authority === 'MIXED_PRODUCTION_AND_REMODELING'
+    ? 'resolved per nation from production main and remodeling main'
+    : 'from remodeling main';
+const authorityLimit = s.authority === 'PRODUCTION_MAIN'
+  ? `Spatial 3D composition for ${s.production_spatial_records} nations is read from production main (CANON_OBSERVED shares, CANON_DERIVED quantities). A production main commit does not prove what the live Studio site currently serves (DEPLOYMENT_UNVERIFIED).`
+  : s.authority === 'MIXED_PRODUCTION_AND_REMODELING'
+    ? `Spatial 3D authority is mixed: ${s.production_spatial_records} nations are read from production main (canon) and ${s.coverage.remodeling_assigned ?? 0} nations exist only in remodeling main (PROPOSED, not published Studio canon). Production and remodeling denominators are never mixed.`
+    : s.coverage.surface_assigned + s.coverage.habitat_assigned > 0
+      ? `These records exist only in remodeling main, where they are creator-ratified inside the remodeling workspace. Production main carries ${s.production_spatial_records} spatial records, so the values are not published Studio canon.`
+      : 'No Spatial 3D composition records are assigned in either production main or remodeling main; missing values stay INSUFFICIENT_DATA, never zero.';
 ---
-<BaseLayout title="Spatial 3D composition" description="Terrestrial surface footprint and principal home habitats of Asthortera's nations (NCCM V6.5, Year 0) from remodeling main, with separate denominators and unassigned 3D geometry.">
-  <PageIntro eyebrow="Statistics · Spatial 3D · NCCM V6.5 Year 0 · Remodeling" title="Spatial 3D composition"
+<BaseLayout title="Spatial 3D composition" description={`Terrestrial surface footprint and principal home habitats of Asthortera's nations (NCCM V6.5, Year 0) ${authorityDesc}, with separate denominators and unassigned 3D geometry.`}>
+  <PageIntro eyebrow={`Statistics · Spatial 3D · NCCM V6.5 Year 0 · ${eyebrowSide}`} title="Spatial 3D composition"
     lede="See how each nation's terrestrial land is classified and where its residents principally live: on the land surface, underground, underwater or floating. Two denominators, never mixed."
     crumbs={[{ href: '/statistics', label: 'Statistics' }, { label: 'Spatial 3D' }]}
-    sources={['remodeling', 'model', 'statistics']} model={data.model_version}
+    sources={pageSources} model={data.model_version}
     limits={[
-      `These records exist only in remodeling main, where they are creator-ratified inside the remodeling workspace. Production main carries ${s.production_spatial_records} spatial records, so the values are not published Studio canon.`,
+      authorityLimit,
       'Surface footprint is a share of national terrestrial land area, not built, constructed or habitable volume.',
       'Principal home habitat is a share of unique usual residents, not land area, density or the urbanization rate.',
       'Country polygons, constructed and habitable km³, marine residence by depth and habitat capacity are unassigned, not zero.',

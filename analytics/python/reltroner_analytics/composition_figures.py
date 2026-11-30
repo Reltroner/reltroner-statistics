@@ -6,8 +6,9 @@ validated categorical palette of the site (fixed category order; gray only for "
 
 Every figure keeps its own denominator: ancestry and habitat shares are of unique residents, surface
 shares are of national terrestrial land. Ancestry figures cite production main; spatial figures
-cite remodeling main and say that it is not published production canon. Text is converted to
-paths so the figures render identically on every client, and the output carries no timestamp.
+cite each record's authoritative source (production main when ratified there, or remodeling main
+labeled as not published production canon when remodeling-only). Text is converted to paths so the
+figures render identically on every client, and the output carries no timestamp.
 """
 from __future__ import annotations
 
@@ -167,6 +168,27 @@ def generate(data: dict, out: Path) -> list[str]:
     planet = data["ancestry"]["planet"]
     ancestry = data["ancestry"]["countries"]
     spatial = data["spatial"]["countries"]
+    spatial_authority = data["spatial"].get("authority", "REMODELING_MAIN_CREATOR_RATIFIED_NOT_PRODUCTION")
+    mixed_cite = (f"Sources: {prod['repository']}@{prod['commit_sha'][:12]} (production main, canon) and "
+                  f"{draft['repository']}@{draft['commit_sha'][:12]} (remodeling main, PROPOSED) · Year 0") if draft else prod_cite
+
+    def spatial_record_cite(c: dict) -> str:
+        side = c.get("source_side")
+        if side == "production":
+            return prod_cite
+        if side == "remodeling":
+            return draft_cite
+        return prod_cite if spatial_authority == "PRODUCTION_MAIN" else draft_cite
+
+    if spatial_authority == "PRODUCTION_MAIN":
+        spatial_dataset_cite = prod_cite
+        spatial_record_label = "production record"
+    elif spatial_authority == "MIXED_PRODUCTION_AND_REMODELING":
+        spatial_dataset_cite = mixed_cite
+        spatial_record_label = "authoritative source record (production or remodeling, never mixed)"
+    else:
+        spatial_dataset_cite = draft_cite
+        spatial_record_label = "remodeling record"
     written: list[str] = []
 
     def emit(fig_id: str, draw) -> None:
@@ -190,21 +212,22 @@ def generate(data: dict, out: Path) -> list[str]:
          "Billion unique residents (population × share / 100)", f"Bar end = national population. Nations without assigned shares are omitted, not zero. {prod_cite}", t, p))
     for c in spatial:
         slug = c["id"].split(":")[1]
+        cite = spatial_record_cite(c)
         if c["surface_status"] == "ASSIGNED":
             area = "" if c["land_area_million_km2"] is None else f"{number(c['land_area_million_km2'])} million km² of"
-            emit(f"spatial-surface-{slug}", lambda t, p, c=c, area=area: pie(c["surface"], "area_million_km2", "M km²", f"{c['name']} · terrestrial surface footprint",
-                 f"Share of {area} national terrestrial land, not built or habitable volume. {draft_cite}", t, p))
+            emit(f"spatial-surface-{slug}", lambda t, p, c=c, area=area, cite=cite: pie(c["surface"], "area_million_km2", "M km²", f"{c['name']} · terrestrial surface footprint",
+                 f"Share of {area} national terrestrial land, not built or habitable volume. {cite}", t, p))
         if c["habitat_status"] == "ASSIGNED":
-            emit(f"spatial-habitat-{slug}", lambda t, p, c=c: pie(c["habitats"], "absolute_billion", "B", f"{c['name']} · principal home habitats",
-                 f"Share of {number(c['population_billion'])} B unique usual residents, not land area or urbanization. {draft_cite}", t, p))
+            emit(f"spatial-habitat-{slug}", lambda t, p, c=c, cite=cite: pie(c["habitats"], "absolute_billion", "B", f"{c['name']} · principal home habitats",
+                 f"Share of {number(c['population_billion'])} B unique usual residents, not land area or urbanization. {cite}", t, p))
     emit("spatial-surface-percent", lambda t, p: stacked(spatial, "surface", None, "Terrestrial surface footprint · share of national land",
-         "Percent of national terrestrial land area", f"Not built, constructed or habitable km³. {draft_cite}", t, p))
+         "Percent of national terrestrial land area", f"Not built, constructed or habitable km³. {spatial_dataset_cite}", t, p))
     emit("spatial-surface-area", lambda t, p: stacked(spatial, "surface", "area_million_km2", "Terrestrial surface footprint · area (million km²)",
-         "Million km² of national terrestrial land (land area × share / 100)", f"Bar end = national land area in the remodeling record. {draft_cite}", t, p))
+         "Million km² of national terrestrial land (land area × share / 100)", f"Bar end = national land area in the {spatial_record_label}. {spatial_dataset_cite}", t, p))
     emit("spatial-habitat-percent", lambda t, p: stacked(spatial, "habitats", None, "Principal home habitats · share of unique residents",
-         "Percent of unique usual residents", f"Resident shares are not urbanization and not land area. {draft_cite}", t, p))
+         "Percent of unique usual residents", f"Resident shares are not urbanization and not land area. {spatial_dataset_cite}", t, p))
     emit("spatial-habitat-residents", lambda t, p: stacked(spatial, "habitats", "absolute_billion", "Principal home habitats · residents (billion)",
-         "Billion unique usual residents (population × share / 100)", f"Bar end = national population in the remodeling record. {draft_cite}", t, p))
+         "Billion unique usual residents (population × share / 100)", f"Bar end = national population in the {spatial_record_label}. {spatial_dataset_cite}", t, p))
     return written
 
 

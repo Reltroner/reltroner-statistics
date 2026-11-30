@@ -9,7 +9,7 @@
  */
 import type { DataSource, PageData, PageSnapshot } from '../../contracts/page-schemas.ts';
 import { CALC_MODES, FORMULAS, LIMITS as CALC_LIMITS } from '../../domain/calculator.ts';
-import type { Composition, CompositionSource } from '../../domain/composition.ts';
+import { spatialDatasetRole, spatialRecordSide, spatialShareStatus, type Composition, type CompositionSource } from '../../domain/composition.ts';
 import type { KnowledgeGraph } from '../../domain/graph.ts';
 import { IMPACT_UI, REMODEL_UI, SCATTER_UI, impactDefault } from './ui-defaults.ts';
 
@@ -62,44 +62,71 @@ const NULL_UNKNOWN = 'null means the source assigns no value: unknown, not zero.
 const spatial: Shaper = (props) => {
   const c = props.data as Composition;
   const s = c.spatial;
-  const src = c.sources.remodeling;
-  const sources = (pointer: string | null) => (src ? [compositionSource(src, pointer)] : []);
-  const surface: Row[] = []; const habitat: Row[] = []; const geometry: Row[] = [];
+  const role = spatialDatasetRole(s.authority);
+  const usedSources = (pointer: string | null) => {
+    const out: DataSource[] = [];
+    if (s.authority === 'PRODUCTION_MAIN' || s.authority === 'MIXED_PRODUCTION_AND_REMODELING') out.push(compositionSource(c.sources.production, pointer));
+    if ((s.authority === 'REMODELING_MAIN_CREATOR_RATIFIED_NOT_PRODUCTION' || s.authority === 'MIXED_PRODUCTION_AND_REMODELING') && c.sources.remodeling) out.push(compositionSource(c.sources.remodeling, pointer));
+    return out;
+  };
+  const surface: Row[] = []; const habitat: Row[] = []; const geometry: Row[] = []; const remodel: Row[] = [];
   for (const n of s.countries) {
-    for (const r of n.surface) surface.push({ country_id: n.id, country: n.name, cohort: n.cohort, class: r.key, label: r.label, share_pct: r.pct, area_million_km2: r.area_million_km2, land_area_million_km2: n.land_area_million_km2, source_pointer: `${n.pointer}.spatial_3d_canon.land_surface_pct.${r.key}` });
-    if (n.surface_status !== 'ASSIGNED') surface.push({ country_id: n.id, country: n.name, cohort: n.cohort, class: null, label: 'Not assigned', share_pct: null, area_million_km2: null, land_area_million_km2: n.land_area_million_km2, source_pointer: `${n.pointer}.spatial_3d_canon` });
-    for (const r of n.habitats) habitat.push({ country_id: n.id, country: n.name, cohort: n.cohort, habitat: r.key, label: r.label, share_pct: r.pct, residents_billion: r.absolute_billion, population_billion: n.population_billion, source_pointer: `${n.pointer}.spatial_3d_canon.principal_habitat_pct.${r.key}` });
-    if (n.habitat_status !== 'ASSIGNED') habitat.push({ country_id: n.id, country: n.name, cohort: n.cohort, habitat: null, label: 'Not assigned', share_pct: null, residents_billion: null, population_billion: n.population_billion, source_pointer: `${n.pointer}.spatial_3d_canon` });
+    const side = spatialRecordSide(n);
+    const st = spatialShareStatus(n);
+    for (const r of n.surface) surface.push({ country_id: n.id, country: n.name, cohort: n.cohort, source_side: side, status: st, class: r.key, label: r.label, share_pct: r.pct, area_million_km2: r.area_million_km2, land_area_million_km2: n.land_area_million_km2, source_pointer: `${n.pointer}.spatial_3d_canon.land_surface_pct.${r.key}` });
+    if (n.surface_status !== 'ASSIGNED') surface.push({ country_id: n.id, country: n.name, cohort: n.cohort, source_side: side, status: 'INSUFFICIENT_DATA', class: null, label: 'Not assigned', share_pct: null, area_million_km2: null, land_area_million_km2: n.land_area_million_km2, source_pointer: `${n.pointer}.spatial_3d_canon` });
+    for (const r of n.habitats) habitat.push({ country_id: n.id, country: n.name, cohort: n.cohort, source_side: side, status: st, habitat: r.key, label: r.label, share_pct: r.pct, residents_billion: r.absolute_billion, population_billion: n.population_billion, source_pointer: `${n.pointer}.spatial_3d_canon.principal_habitat_pct.${r.key}` });
+    if (n.habitat_status !== 'ASSIGNED') habitat.push({ country_id: n.id, country: n.name, cohort: n.cohort, source_side: side, status: 'INSUFFICIENT_DATA', habitat: null, label: 'Not assigned', share_pct: null, residents_billion: null, population_billion: n.population_billion, source_pointer: `${n.pointer}.spatial_3d_canon` });
     for (const g of n.geometry) geometry.push({ country_id: n.id, country: n.name, field: g.key, label: g.label, status: g.status === 'UNASSIGNED' ? 'INSUFFICIENT_DATA' : g.status, value: null });
+    if (side === 'production' && n.remodeling?.status === 'DIFFERENT') {
+      for (const r of n.remodeling.surface) remodel.push({ country_id: n.id, country: n.name, dimension: 'surface_footprint', category: r.key, label: r.label, share_pct: r.pct, derived_value: r.area_million_km2, status: 'PROPOSED' });
+      for (const r of n.remodeling.habitats) remodel.push({ country_id: n.id, country: n.name, dimension: 'principal_home_habitat', category: r.key, label: r.label, share_pct: r.pct, derived_value: r.absolute_billion, status: 'PROPOSED' });
+    }
   }
   const notMixed = 'Surface shares are of national terrestrial land area; habitat shares are of unique usual residents. The two have different denominators and must never be added, compared as one quantity or converted into km³.';
+  const recordDesc = s.authority === 'PRODUCTION_MAIN'
+    ? `From production main (${s.authority}); production main carries ${s.production_spatial_records} spatial records.`
+    : s.authority === 'MIXED_PRODUCTION_AND_REMODELING'
+      ? `Mixed authority (${s.authority}): ${s.production_spatial_records} production canon records and ${s.coverage.remodeling_assigned ?? 0} remodeling PROPOSED records.`
+      : `From remodeling main (${s.authority}); production main carries ${s.production_spatial_records} spatial records.`;
+  const denomSide = s.authority === 'PRODUCTION_MAIN' ? 'production' : s.authority === 'MIXED_PRODUCTION_AND_REMODELING' ? 'authoritative (never mixed across repos)' : 'remodeling';
+  const blocks: PageData[] = [
+    data({
+      data_id: 'data-spatial-surface-footprint', title: 'Terrestrial surface footprint by nation', component: 'SpatialExplorer', status: s.status, source_role: role,
+      description: `Share of each nation's terrestrial land in each surface class, and the implied area. ${recordDesc}`,
+      denominator: `National terrestrial land area of the same ${denomSide} record (land_area_million_km2).`,
+      columns: [col('country_id', 'Country id'), col('country', 'Country'), col('cohort', 'Cohort'), col('source_side', 'Source side'), col('status', 'Status'), col('class', 'Surface class'), col('label', 'Label'), col('share_pct', 'Share of national land', '%'), col('area_million_km2', 'Area', 'million km²'), col('land_area_million_km2', 'National land area', 'million km²'), col('source_pointer', 'Source pointer')],
+      rows: surface, null_policy: NULL_UNKNOWN, transforms: 'area = national land area × share ÷ 100 (the page\'s own derivation).', default_view: null, sources: usedSources(null), notes: [notMixed],
+    }),
+    data({
+      data_id: 'data-spatial-home-habitat', title: 'Principal home habitat by nation', component: 'SpatialExplorer', status: s.status, source_role: role,
+      description: 'Share of each nation\'s unique usual residents by principal home habitat (surface land, underground, underwater, floating), and the implied residents.',
+      denominator: `Unique usual residents of the same ${denomSide} record (population_billion).`,
+      columns: [col('country_id', 'Country id'), col('country', 'Country'), col('cohort', 'Cohort'), col('source_side', 'Source side'), col('status', 'Status'), col('habitat', 'Habitat'), col('label', 'Label'), col('share_pct', 'Share of residents', '%'), col('residents_billion', 'Residents', 'billion'), col('population_billion', 'Unique usual residents', 'billion'), col('source_pointer', 'Source pointer')],
+      rows: habitat, null_policy: NULL_UNKNOWN, transforms: 'residents = population × share ÷ 100 (the page\'s own derivation).', default_view: null, sources: usedSources(null), notes: [notMixed, 'Not land area, not density and not the urbanization rate.'],
+    }),
+    data({
+      data_id: 'data-spatial-geometry', title: '3D geometry and volumes', component: 'SpatialExplorer', status: 'INSUFFICIENT_DATA', source_role: role,
+      description: 'Geometric fields the page lists per nation. Unassigned fields have no value in any source.',
+      denominator: null, columns: [col('country_id', 'Country id'), col('country', 'Country'), col('field', 'Field'), col('label', 'Label'), col('status', 'Status'), col('value', 'Value')],
+      rows: geometry, null_policy: 'Every value is null because the source assigns none; null is unknown, not zero. No polygon, km³ or capacity is estimated.', transforms: null, default_view: null, sources: usedSources(null), notes: [],
+    }),
+  ];
+  if (remodel.length && c.sources.remodeling) {
+    blocks.push(data({
+      data_id: 'data-spatial-remodeling-proposals', title: 'Remodeling Spatial 3D proposals differing from production', component: 'SpatialExplorer', status: 'PROPOSED', source_role: 'remodeling',
+      description: 'Remodeling proposals that differ from production canon. Proposals never override production values.',
+      denominator: 'Authoritative remodeling record denominators (land area or residents depending on dimension).',
+      columns: [col('country_id', 'Country id'), col('country', 'Country'), col('dimension', 'Dimension'), col('category', 'Category'), col('label', 'Label'), col('share_pct', 'Proposed share', '%'), col('derived_value', 'Proposed quantity'), col('status', 'Status')],
+      rows: remodel, null_policy: NULL_UNKNOWN, transforms: null, default_view: null, sources: [compositionSource(c.sources.remodeling, null)], notes: ['PROPOSED only; production canon stands.'],
+    }));
+  }
   return {
     default_view: 'The server renders the component\'s default selection (its first national record and the comparison nation); those headings and tables are in the sections of this mirror.',
     default_view_reproduced: true,
     not_reproduced: [],
     known_unknowns: c.unknowns,
-    data: [
-      data({
-        data_id: 'data-spatial-surface-footprint', title: 'Terrestrial surface footprint by nation', component: 'SpatialExplorer', status: s.status, source_role: 'remodeling',
-        description: `Share of each nation's terrestrial land in each surface class, and the implied area. From remodeling main (${s.authority}); production main carries ${s.production_spatial_records} spatial records.`,
-        denominator: 'National terrestrial land area of the same remodeling record (land_area_million_km2).',
-        columns: [col('country_id', 'Country id'), col('country', 'Country'), col('cohort', 'Cohort'), col('class', 'Surface class'), col('label', 'Label'), col('share_pct', 'Share of national land', '%'), col('area_million_km2', 'Area', 'million km²'), col('land_area_million_km2', 'National land area', 'million km²'), col('source_pointer', 'Source pointer')],
-        rows: surface, null_policy: NULL_UNKNOWN, transforms: 'area = national land area × share ÷ 100 (the page\'s own derivation).', default_view: null, sources: sources(null), notes: [notMixed],
-      }),
-      data({
-        data_id: 'data-spatial-home-habitat', title: 'Principal home habitat by nation', component: 'SpatialExplorer', status: s.status, source_role: 'remodeling',
-        description: 'Share of each nation\'s unique usual residents by principal home habitat (surface land, underground, underwater, floating), and the implied residents.',
-        denominator: 'Unique usual residents of the same remodeling record (population_billion).',
-        columns: [col('country_id', 'Country id'), col('country', 'Country'), col('cohort', 'Cohort'), col('habitat', 'Habitat'), col('label', 'Label'), col('share_pct', 'Share of residents', '%'), col('residents_billion', 'Residents', 'billion'), col('population_billion', 'Unique usual residents', 'billion'), col('source_pointer', 'Source pointer')],
-        rows: habitat, null_policy: NULL_UNKNOWN, transforms: 'residents = population × share ÷ 100 (the page\'s own derivation).', default_view: null, sources: sources(null), notes: [notMixed, 'Not land area, not density and not the urbanization rate.'],
-      }),
-      data({
-        data_id: 'data-spatial-geometry', title: '3D geometry and volumes', component: 'SpatialExplorer', status: 'INSUFFICIENT_DATA', source_role: 'remodeling',
-        description: 'Geometric fields the page lists per nation. Unassigned fields have no value in any source.',
-        denominator: null, columns: [col('country_id', 'Country id'), col('country', 'Country'), col('field', 'Field'), col('label', 'Label'), col('status', 'Status'), col('value', 'Value')],
-        rows: geometry, null_policy: 'Every value is null because the source assigns none; null is unknown, not zero. No polygon, km³ or capacity is estimated.', transforms: null, default_view: null, sources: sources(null), notes: [],
-      }),
-    ],
+    data: blocks,
   };
 };
 

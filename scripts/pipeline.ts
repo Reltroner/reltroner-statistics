@@ -58,7 +58,7 @@ steps.push({ id: 'observations', status: 'COMPLETED', detail: `${stats.observati
 log(steps.at(-1)!.detail);
 
 const composition = await buildComposition(production, remodeling);
-steps.push({ id: 'composition', status: 'COMPLETED', detail: `${composition.ancestry.coverage.assigned} national ancestry profiles from production main; ${composition.spatial.coverage.surface_assigned} surface and ${composition.spatial.coverage.habitat_assigned} habitat profiles from remodeling main (not production canon)` });
+steps.push({ id: 'composition', status: 'COMPLETED', detail: `${composition.ancestry.coverage.assigned} national ancestry profiles from production main; ${composition.spatial.coverage.surface_assigned} surface and ${composition.spatial.coverage.habitat_assigned} habitat profiles (${composition.spatial.authority}, status ${composition.spatial.status}, production=${composition.spatial.production_spatial_records}, remodeling=${composition.spatial.coverage.remodeling_assigned ?? 0})` });
 log(steps.at(-1)!.detail);
 
 const readDoc = async (s: typeof production) => {

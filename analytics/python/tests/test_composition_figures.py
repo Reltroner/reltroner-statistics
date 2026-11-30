@@ -110,3 +110,45 @@ def test_percent_display_rounding_does_not_touch_data():
     assert figures.percent(70) == "70%"
     assert figures.percent(90.3) == "90.3%"
     assert figures.ink_on("#ffffff") == "#0b0b0b" and figures.ink_on("#0b1a33") == "#ffffff"
+
+
+def test_production_and_mixed_spatial_authority_satisfy_contract_and_render_distinct_figures(tmp_path):
+    schema = json.loads((SCHEMAS / "composition.schema.json").read_text(encoding="utf-8"))
+    validator = jsonschema.Draft202012Validator(schema)
+
+    prod_only = artifact()
+    prod_only["sources"]["remodeling"] = None
+    prod_only["spatial"]["authority"] = "PRODUCTION_MAIN"
+    prod_only["spatial"]["status"] = "CANON_OBSERVED"
+    prod_only["spatial"]["production_spatial_records"] = 2
+    prod_only["spatial"]["coverage"]["production_assigned"] = 2
+    prod_only["spatial"]["coverage"]["remodeling_assigned"] = 0
+    for c in prod_only["spatial"]["countries"]:
+        c["source_side"] = "production"
+        c["authority"] = "PRODUCTION_MAIN"
+        c["share_status"] = "CANON_OBSERVED"
+        c["derived_status"] = "CANON_DERIVED"
+    validator.validate(prod_only)
+
+    mixed = artifact()
+    mixed["spatial"]["authority"] = "MIXED_PRODUCTION_AND_REMODELING"
+    mixed["spatial"]["status"] = "MIXED"
+    mixed["spatial"]["production_spatial_records"] = 1
+    mixed["spatial"]["coverage"]["production_assigned"] = 1
+    mixed["spatial"]["coverage"]["remodeling_assigned"] = 1
+    mixed["spatial"]["countries"][0]["source_side"] = "production"
+    mixed["spatial"]["countries"][0]["authority"] = "PRODUCTION_MAIN"
+    mixed["spatial"]["countries"][1]["source_side"] = "remodeling"
+    mixed["spatial"]["countries"][1]["authority"] = "REMODELING_MAIN_CREATOR_RATIFIED_NOT_PRODUCTION"
+    validator.validate(mixed)
+
+    out_remodel, out_prod, out_mixed = tmp_path / "remodel", tmp_path / "prod", tmp_path / "mixed"
+    figures.generate(artifact(), out_remodel)
+    figures.generate(prod_only, out_prod)
+    figures.generate(mixed, out_mixed)
+
+    # Path-encoded SVG footnotes change deterministically when authority changes from remodeling to production.
+    assert digest_dir(out_remodel)["spatial-surface-reltronland.svg"] != digest_dir(out_prod)["spatial-surface-reltronland.svg"]
+    assert digest_dir(out_prod)["spatial-surface-reltronland.svg"] == digest_dir(out_mixed)["spatial-surface-reltronland.svg"]
+    assert digest_dir(out_remodel)["spatial-surface-beluftner.svg"] == digest_dir(out_mixed)["spatial-surface-beluftner.svg"]
+    assert digest_dir(out_prod)["spatial-surface-percent.svg"] != digest_dir(out_mixed)["spatial-surface-percent.svg"]

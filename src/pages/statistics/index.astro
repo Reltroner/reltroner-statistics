@@ -7,12 +7,24 @@ import StatusBadge from '../../components/StatusBadge.astro';
 import DistributionExplorer from '../../features/statistics/DistributionExplorer.tsx';
 import GdpTreemap from '../../features/statistics/GdpTreemap.tsx';
 import CorrelationHeatmap from '../../features/statistics/CorrelationHeatmap.tsx';
-import { getAnalytics, getStats } from '../../lib/data.ts';
+import { getAnalytics, getComposition, getStats } from '../../lib/data.ts';
 import { correlationView, countryRows, indicatorMetas, planetValues, residualRow } from '../../lib/views.ts';
 import { formatValue } from '../../lib/format.ts';
 import { indicatorFormat, indicatorLabel, indicatorUnit } from '../../domain/indicators.ts';
 
 const stats = getStats();
+const composition = getComposition();
+const spatialAuth = composition.spatial.authority;
+const spatialDomainIntro = spatialAuth === 'PRODUCTION_MAIN'
+  ? 'Primary ancestry and Spatial 3D composition are read from production main like every indicator on this page.'
+  : spatialAuth === 'MIXED_PRODUCTION_AND_REMODELING'
+    ? 'Primary ancestry is read from production main; Spatial 3D composition resolves per nation from production canon when present and remodeling proposals otherwise.'
+    : 'Primary ancestry is read from production main like every indicator on this page; Spatial 3D composition exists only in remodeling main and is shown as a proposal.';
+const spatialCardNote = spatialAuth === 'PRODUCTION_MAIN'
+  ? 'Production main: land footprints and underground, underwater or floating home habitats, each with its own denominator.'
+  : spatialAuth === 'MIXED_PRODUCTION_AND_REMODELING'
+    ? 'Production & remodeling main: land footprints and underground, underwater or floating home habitats, each with its own denominator.'
+    : 'Remodeling main (proposed): land footprints and underground, underwater or floating home habitats, each with its own denominator.';
 const analytics = getAnalytics();
 const rows = countryRows();
 const metas = indicatorMetas();
@@ -64,7 +76,7 @@ const cellSymbol = (state: string | undefined) => (state === 'ASSIGNED' ? '●' 
   <section class="pb-12" aria-labelledby="domains-h">
     <div class="rs-container">
       <h2 id="domains-h" class="rs-h2">Additional statistical intelligence domains</h2>
-      <p class="rs-soft mt-2 max-w-3xl">Primary ancestry is read from production main like every indicator on this page; Spatial 3D composition exists only in remodeling main and is shown as a proposal. Neither surface invents a missing national value or a 3D measurement.</p>
+      <p class="rs-soft mt-2 max-w-3xl">{spatialDomainIntro} Neither surface invents a missing national value or a 3D measurement.</p>
       <div class="mt-5 grid gap-4 md:grid-cols-3">
         <a href="/statistics/species" class="rs-card rs-card-link block p-5">
           <h3 class="rs-h3">Species & ancestry</h3>
@@ -73,7 +85,7 @@ const cellSymbol = (state: string | undefined) => (state === 'ASSIGNED' ? '●' 
         </a>
         <a href="/statistics/spatial" class="rs-card rs-card-link block p-5">
           <h3 class="rs-h3">Spatial 3D composition</h3>
-          <p class="mt-2 text-sm text-ink-2">Remodeling main (proposed): land footprints and underground, underwater or floating home habitats, each with its own denominator.</p>
+          <p class="mt-2 text-sm text-ink-2">{spatialCardNote}</p>
           <span class="mt-4 inline-block font-semibold text-cyan">Explore spatial composition →</span>
         </a>
         <a href="/assistant" class="rs-card rs-card-link block p-5">

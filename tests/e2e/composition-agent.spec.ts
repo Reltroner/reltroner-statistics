@@ -66,13 +66,63 @@ test('Spatial 3D: 58/15/14/13 of land and 70/22/2/6 of residents with separate d
   await expect(page.getByText(/855\.00 billion unique usual residents/)).toBeVisible();
   await expect(visibleFigure(page, 'spatial-surface-reltronland')).toHaveAttribute('src', '/reports/figures/spatial-surface-reltronland.svg');
   await expect(page.getByText('UNASSIGNED · not zero').first()).toBeVisible();
-  await expect(page.getByText('PROPOSED in this observatory')).toBeVisible();
+  // Read the published composition snapshot so authority assertions track the actual pinned sources
+  // (production canon when ratified in production main, PROPOSED when remodeling-only).
+  const composition = (await (await page.request.get('/data/composition.json')).json()) as {
+    spatial: {
+      authority: string;
+      status: string;
+      production_spatial_records: number;
+      countries: Array<{
+        id: string;
+        name: string;
+        source_side?: 'production' | 'remodeling' | 'none';
+        population_billion: number;
+        land_area_million_km2: number | null;
+        production_land_area_million_km2: number | null;
+        remodeling_land_area_million_km2?: number | null;
+      }>;
+    };
+  };
+  const rel = composition.spatial.countries.find((c) => c.id === 'country:reltronland')!;
+  const relSide = rel.source_side ?? 'remodeling';
+  if (relSide === 'production') {
+    await expect(page.getByText('Shares: CANON_OBSERVED')).toBeVisible();
+    await expect(page.getByText('Quantities: CANON_DERIVED')).toBeVisible();
+  } else {
+    await expect(page.getByText('PROPOSED in this observatory')).toBeVisible();
+  }
 
-  // Beluftner: production and remodeling land areas are both shown and never mixed.
+  // Production vs. remodeling land-area comparison: validate against the independently built snapshot.
+  // When sources diverge, every differing nation row must appear; when both agree, the diff table is absent.
+  const fmt2 = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pairOf = (c: (typeof composition.spatial.countries)[number]) => {
+    const side = c.source_side ?? 'remodeling';
+    return {
+      production: c.production_land_area_million_km2 ?? (side === 'production' ? c.land_area_million_km2 : null),
+      remodeling: c.remodeling_land_area_million_km2 !== undefined ? c.remodeling_land_area_million_km2 : (side === 'remodeling' ? c.land_area_million_km2 : null),
+    };
+  };
+  const differing = composition.spatial.countries.filter((c) => {
+    const p = pairOf(c);
+    return p.production !== null && p.remodeling !== null && p.production !== p.remodeling;
+  });
   const differ = page.getByRole('table', { name: 'Land areas that differ between production and remodeling' });
-  await expect(differ.getByRole('row', { name: /^Beluftner 88\.00 363\.00/ })).toBeVisible();
+  if (differing.length > 0) {
+    await expect(differ).toBeVisible();
+    for (const c of differing) {
+      const p = pairOf(c);
+      await expect(differ.getByRole('row', { name: new RegExp(`^${esc(c.name)} ${esc(fmt2(p.production!))} ${esc(fmt2(p.remodeling!))}`) })).toBeVisible();
+    }
+  } else {
+    await expect(differ).toHaveCount(0);
+  }
+  const beluftner = composition.spatial.countries.find((c) => c.id === 'country:beluftner');
+  expect(beluftner?.land_area_million_km2, 'Beluftner land area present in snapshot').toBeGreaterThan(0);
   await page.locator('#spatial-country').selectOption('country:beluftner');
-  await expect(page.getByRole('table', { name: 'Terrestrial surface footprint of Beluftner' }).locator('tfoot')).toContainText('363.00');
+  await expect(page.getByRole('table', { name: 'Terrestrial surface footprint of Beluftner' }).locator('tfoot')).toContainText(fmt2(beluftner!.land_area_million_km2!));
+  await expect(page.getByRole('table', { name: 'Principal home habitats of Beluftner' }).locator('tfoot')).toContainText(fmt2(beluftner!.population_billion));
 
   await page.getByLabel('Quantity (million km² · billion residents)').check();
   await expect(visibleFigure(page, 'spatial-surface-area')).toBeVisible();
@@ -189,17 +239,26 @@ test('composition exports carry units, statuses and immutable source identity', 
   expect(bel).toContain(',6,5.46,CANON_OBSERVED,CANON_DERIVED,');
   expect(bel).toMatch(/PRODUCTION_MAIN,Reltroner\/reltroner-studio,[0-9a-f]{40},[0-9a-f]{40},data\/asthortera\/nccm-v6-active-cross-domain\.json,countries_14\[\d+\]\.ancestry_primary_pct/);
   expect(lines.some((l) => l.startsWith('country:calespia,Calespia,country,DEVELOPMENT_5,') && l.includes('NOT_ASSIGNED'))).toBe(true);
-  const spatial = await (await request.get('/data/spatial.csv')).text();
-  const rows = spatial.replace(/^﻿/, '').trim().split('\r\n');
-  const under = rows.find((l) => l.startsWith('country:reltronland,Reltronland,PROFILED_14,principal_home_habitat,underground'));
-  expect(under).toContain(',22,unique usual residents,855,billion residents,188.1,billion residents,PROPOSED,REMODELING_MAIN_CREATOR_RATIFIED_NOT_PRODUCTION,Reltroner/reltroner-studio-remodeling,');
-  const nature = rows.find((l) => l.startsWith('country:reltronland,Reltronland,PROFILED_14,surface_footprint,nature_minimal_intervention'));
-  expect(nature).toContain(',58,national terrestrial land area,104,million km²,60.32,million km²,PROPOSED,');
-  expect(rows.some((l) => l.includes(',geometry,habitable_volume_km3,') && l.includes(',UNASSIGNED,'))).toBe(true);
   const json = await (await request.get('/data/composition.json')).json();
   expect(json.schema_version).toBe('reltroner-composition.v2');
   expect(json.ancestry.authority).toBe('PRODUCTION_MAIN');
-  expect(json.spatial.authority).toBe('REMODELING_MAIN_CREATOR_RATIFIED_NOT_PRODUCTION');
+  const relSpatial = json.spatial.countries.find((c: { id: string }) => c.id === 'country:reltronland');
+  const expectedRelSide = relSpatial?.source_side ?? 'remodeling';
+  const expectedRelStatus = expectedRelSide === 'production' ? 'CANON_OBSERVED' : 'PROPOSED';
+  const expectedRelAuth = expectedRelSide === 'production' ? 'PRODUCTION_MAIN' : 'REMODELING_MAIN_CREATOR_RATIFIED_NOT_PRODUCTION';
+  const expectedRelRepo = expectedRelSide === 'production' ? 'Reltroner/reltroner-studio' : 'Reltroner/reltroner-studio-remodeling';
+  expect(['PRODUCTION_MAIN', 'MIXED_PRODUCTION_AND_REMODELING', 'REMODELING_MAIN_CREATOR_RATIFIED_NOT_PRODUCTION']).toContain(json.spatial.authority);
+  if (json.spatial.production_spatial_records === json.spatial.countries.length && json.spatial.countries.length > 0) {
+    expect(json.spatial.authority).toBe('PRODUCTION_MAIN');
+    expect(json.spatial.status).toBe('CANON_OBSERVED');
+  }
+  const spatial = await (await request.get('/data/spatial.csv')).text();
+  const rows = spatial.replace(/^﻿/, '').trim().split('\r\n');
+  const under = rows.find((l) => l.startsWith('country:reltronland,Reltronland,PROFILED_14,principal_home_habitat,underground'));
+  expect(under).toContain(`,22,unique usual residents,855,billion residents,188.1,billion residents,${expectedRelStatus},${expectedRelAuth},${expectedRelRepo},`);
+  const nature = rows.find((l) => l.startsWith('country:reltronland,Reltronland,PROFILED_14,surface_footprint,nature_minimal_intervention'));
+  expect(nature).toContain(`,58,national terrestrial land area,104,million km²,60.32,million km²,${expectedRelStatus},`);
+  expect(rows.some((l) => l.includes(',geometry,habitable_volume_km3,') && l.includes(',UNASSIGNED,'))).toBe(true);
 });
 
 test('R2 Statistics Assistant: statuses, citations, insufficient data and a fail-closed optional explanation @responsive', async ({ page }) => {
@@ -219,10 +278,17 @@ test('R2 Statistics Assistant: statuses, citations, insufficient data and a fail
   await expect(answer.getByRole('link', { name: /Beluftner · NCCM V6\.5 production main/ })).toHaveAttribute('href', /^https:\/\/github\.com\/Reltroner\/reltroner-studio\/blob\/[0-9a-f]{40}\//);
   await expect(page.getByRole('status')).toContainText('No external AI service was called');
 
+  const compJson = await (await page.request.get('/data/composition.json')).json();
+  const relSpatialSide = compJson.spatial.countries.find((c: { id: string }) => c.id === 'country:reltronland')?.source_side ?? 'remodeling';
   await ask('Spatial 3D composition Reltronland.');
-  await expect(answer).toHaveAttribute('data-answer-status', 'PROPOSED');
+  if (relSpatialSide === 'production') {
+    await expect(answer).toHaveAttribute('data-answer-status', /^(CANON_OBSERVED|MIXED)$/);
+    await expect(answer.getByRole('link', { name: /Reltronland · NCCM V6\.5 production main/ })).toHaveAttribute('href', /reltroner-studio\/blob\/[0-9a-f]{40}\//);
+  } else {
+    await expect(answer).toHaveAttribute('data-answer-status', 'PROPOSED');
+    await expect(answer.getByRole('link', { name: /Reltronland · NCCM V6\.5 remodeling main/ })).toHaveAttribute('href', /reltroner-studio-remodeling\/blob\/[0-9a-f]{40}\//);
+  }
   await expect(answer).toContainText('Underground 22% (188.1 B)');
-  await expect(answer.getByRole('link', { name: /Reltronland · NCCM V6\.5 remodeling main/ })).toHaveAttribute('href', /reltroner-studio-remodeling\/blob\/[0-9a-f]{40}\//);
 
   await ask('What is the SDI of Reltronland?');
   await expect(answer).toContainText('Reltronland · Sentient Development Index: 0.984');

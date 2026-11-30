@@ -18,7 +18,11 @@ const synthesisAvailable = import.meta.env.PUBLIC_RELTRONER_AI_SYNTHESIS === 'tr
     limits={[
       'Answers are deterministic: matching and arithmetic over published evidence. No language model runs unless the owner enables the optional explanation service.',
       synthesisAvailable ? 'Optional generated explanations are enabled and are labeled as prose; the evidence answer always accompanies them.' : 'Generated explanations are switched off on this site. Nothing is sent to an external AI provider.',
-      'Production values are canon (CANON_OBSERVED, CANON_DERIVED); Spatial 3D values come from remodeling main and are PROPOSED; a missing value is INSUFFICIENT_DATA.',
+      composition.spatial.authority === 'PRODUCTION_MAIN'
+        ? 'Production values (including Spatial 3D composition in this snapshot) are canon (CANON_OBSERVED, CANON_DERIVED); remodeling-only proposals stay PROPOSED; a missing value is INSUFFICIENT_DATA.'
+        : composition.spatial.authority === 'MIXED_PRODUCTION_AND_REMODELING'
+          ? 'Production values are canon (CANON_OBSERVED, CANON_DERIVED); Spatial 3D records are resolved per nation from production canon when present or remodeling main (PROPOSED) otherwise; a missing value is INSUFFICIENT_DATA.'
+          : 'Production values are canon (CANON_OBSERVED, CANON_DERIVED); Spatial 3D values come from remodeling main and are PROPOSED; a missing value is INSUFFICIENT_DATA.',
       'A narrative match is not a causal claim, and candidate links are never presented as verified. No private creator drafts are in the index.',
     ]}
   />

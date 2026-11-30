@@ -738,24 +738,46 @@ export const CompositionSchema = z.object({
     coverage: z.object({ assigned: z.number().int().nonnegative(), not_assigned: z.number().int().nonnegative(), residual_states: z.number().int().nonnegative(), residual_population_billion: finite.refine((v) => v >= 0) }),
   }),
   spatial: z.object({
-    authority: z.literal('REMODELING_MAIN_CREATOR_RATIFIED_NOT_PRODUCTION'), status: z.enum(['PROPOSED', 'INSUFFICIENT_DATA']), production_spatial_records: z.number().int().nonnegative(),
+    authority: z.enum(['PRODUCTION_MAIN', 'MIXED_PRODUCTION_AND_REMODELING', 'REMODELING_MAIN_CREATOR_RATIFIED_NOT_PRODUCTION']),
+    status: z.enum(['CANON_OBSERVED', 'MIXED', 'PROPOSED', 'INSUFFICIENT_DATA']),
+    production_spatial_records: z.number().int().nonnegative(),
     countries: z.array(z.object({
-      id: z.string().regex(/^country:[a-z0-9-]+$/), name: z.string().min(1), cohort: cohortEnum, population_billion: finite.refine((v) => v >= 0),
+      id: z.string().regex(/^country:[a-z0-9-]+$/), name: z.string().min(1), cohort: cohortEnum,
+      source_side: z.enum(['production', 'remodeling', 'none']).optional(),
+      authority: z.enum(['PRODUCTION_MAIN', 'REMODELING_MAIN_CREATOR_RATIFIED_NOT_PRODUCTION', 'UNASSIGNED']).optional(),
+      share_status: z.enum(['CANON_OBSERVED', 'PROPOSED', 'INSUFFICIENT_DATA']).optional(),
+      derived_status: z.enum(['CANON_DERIVED', 'PROPOSED', 'INSUFFICIENT_DATA']).optional(),
+      population_billion: finite.refine((v) => v >= 0),
       land_area_million_km2: finite.nullable(), production_land_area_million_km2: finite.nullable(), production_population_billion: finite.nullable(),
+      remodeling_land_area_million_km2: finite.nullable().optional(), remodeling_population_billion: finite.nullable().optional(),
       spatial_status_label: z.string().nullable(), land_area_status_label: z.string().nullable(), reference: z.string().nullable(),
       surface_status: assignment, surface_denominator: z.string().nullable(),
       surface: z.array(z.object({ key: keysOf(SURFACES), label: z.string(), pct, area_million_km2: finite.nullable() })).refine((rows) => closes(rows, SURFACES.length), 'surface vector closes to 100%'),
       habitat_status: assignment, habitat_denominator: z.string().nullable(), habitats: shareRows(HABITATS),
       geometry: z.array(z.object({ key: keysOf(GEOMETRY_FIELDS), label: z.string(), status: z.enum(['UNASSIGNED', 'PRESENT_NOT_RENDERED']) })),
       pointer: z.string(),
-    }).refine((c) => (c.surface_status === 'ASSIGNED') === (c.surface.length > 0) && (c.habitat_status === 'ASSIGNED') === (c.habitats.length > 0), 'status ASSIGNED exactly when the vector exists')),
-    coverage: z.object({ surface_assigned: z.number().int().nonnegative(), habitat_assigned: z.number().int().nonnegative(), countries: z.number().int().nonnegative() }),
+      remodeling: z.object({
+        status: z.enum(['IDENTICAL', 'DIFFERENT', 'NOT_ASSIGNED', 'RECORD_ABSENT']),
+        land_area_million_km2: finite.nullable(),
+        population_billion: finite.nullable(),
+        surface: z.array(z.object({ key: keysOf(SURFACES), label: z.string(), pct, area_million_km2: finite.nullable() })).refine((rows) => closes(rows, SURFACES.length), 'remodeling surface vector closes to 100%'),
+        habitats: shareRows(HABITATS),
+      }).optional(),
+    }).refine((c) => (c.surface_status === 'ASSIGNED') === (c.surface.length > 0) && (c.habitat_status === 'ASSIGNED') === (c.habitats.length > 0), 'status ASSIGNED exactly when the vector exists')
+      .refine((c) => c.source_side !== 'none' || (c.surface_status === 'NOT_ASSIGNED' && c.habitat_status === 'NOT_ASSIGNED'), 'unassigned spatial record carries no assigned vectors')),
+    coverage: z.object({
+      surface_assigned: z.number().int().nonnegative(),
+      habitat_assigned: z.number().int().nonnegative(),
+      countries: z.number().int().nonnegative(),
+      production_assigned: z.number().int().nonnegative().optional(),
+      remodeling_assigned: z.number().int().nonnegative().optional(),
+    }),
   }),
   unknowns: z.array(z.string()),
 }).strict()
   .refine((c) => c.ancestry.coverage.assigned === c.ancestry.countries.filter((x) => x.status === 'ASSIGNED').length, 'ancestry coverage matches records')
   .refine((c) => c.spatial.coverage.countries === c.spatial.countries.length, 'spatial coverage matches records')
-  .refine((c) => c.sources.remodeling !== null || c.spatial.countries.length === 0, 'spatial records require a remodeling source');
+  .refine((c) => c.sources.remodeling !== null || c.spatial.countries.every((x) => (x.source_side ?? 'remodeling') !== 'remodeling'), 'remodeling spatial records require a remodeling source');
 
 export const JSON_SCHEMA_EXPORTS = Object.freeze({
   'audit.schema.json': AuditSchema,

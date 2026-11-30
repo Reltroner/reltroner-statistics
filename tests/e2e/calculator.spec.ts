@@ -91,11 +91,17 @@ test('CALC-01..07 mode switching, Spatial 27%, 4-way 100% reallocation, 105% rej
   await page.goto('/calculator');
   await hydrated(page.locator('[data-calculator]'));
 
-  // Default Calculate mode shows initial PROPOSED Spatial 3D calculation with pinned remodeling link.
+  // Default Calculate mode shows initial Spatial 3D calculation with pinned source matching its resolved authority.
+  const compJson = await (await page.request.get('/data/composition.json')).json();
+  const relSide = compJson.spatial.countries.find((c: { id: string }) => c.id === 'country:reltronland')?.source_side ?? 'remodeling';
+  const expectedStatus = relSide === 'production' ? 'CANON_DERIVED' : 'PROPOSED';
+  const expectedRepoPattern = relSide === 'production'
+    ? /^https:\/\/github\.com\/Reltroner\/reltroner-studio\/blob\/[0-9a-f]{40}\//
+    : /^https:\/\/github\.com\/Reltroner\/reltroner-studio-remodeling\/blob\/[0-9a-f]{40}\//;
   const initialResult = page.locator('section[data-calc-result="calculate"]');
-  await expect(initialResult).toHaveAttribute('data-result-status', 'PROPOSED');
+  await expect(initialResult).toHaveAttribute('data-result-status', expectedStatus);
   await expect(initialResult.locator('[data-result-value]')).toContainText('188.10 billion residents');
-  await expect(initialResult.locator('[data-pinned-source]').first()).toHaveAttribute('href', /^https:\/\/github\.com\/Reltroner\/reltroner-studio-remodeling\/blob\/[0-9a-f]{40}\//);
+  await expect(initialResult.locator('[data-pinned-source]').first()).toHaveAttribute('href', expectedRepoPattern);
 
   // Mode tabs render only relevant fields & support ArrowRight / Home keyboard navigation.
   const calcTab = page.locator('#calc-tab-calculate');
@@ -109,13 +115,13 @@ test('CALC-01..07 mode switching, Spatial 27%, 4-way 100% reallocation, 105% rej
   await expect(calcTab).toBeFocused();
   await expect(page.locator('form#calc-panel')).toHaveAttribute('data-calc-mode', 'calculate');
 
-  // What-if 27% underground: 855 * 27% = 230.85 billion residents, SCENARIO status, retains remodeling limitations.
+  // What-if 27% underground: 855 * 27% = 230.85 billion residents, SCENARIO status, retains source-side limitations.
   await page.locator('#calc-calculate-share').fill('27');
   await page.getByRole('button', { name: 'Calculate' }).click();
   await expect(page.locator('section[data-calc-result="calculate"]')).toHaveAttribute('data-result-status', 'SCENARIO');
   await expect(page.locator('[data-result-value]')).toContainText('230.85 billion residents');
   await expect(page.locator('[data-limitations]')).toContainText('105.00%');
-  await expect(page.locator('[data-limitations]')).toContainText('remodeling main');
+  await expect(page.locator('[data-limitations]')).toContainText(relSide === 'production' ? 'production main' : 'remodeling main');
 
   // Switch to weighted_composition: 65 / 27 / 2 / 6 = 100% accepted; 70 / 27 / 2 / 6 = 105% rejected cleanly.
   await page.locator('#calc-calculate-formula').selectOption('weighted_composition');

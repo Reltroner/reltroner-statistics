@@ -137,7 +137,7 @@ test('no workflow purges caches, rolls back, redeploys, deletes deployments or c
 });
 
 test('the verifier is release tooling only: no site page, function or public asset imports it', () => {
-  const names = ['statistics-deployment-verification', 'verify-deployment', 'capture-pages-deployment-url'];
+  const names = ['statistics-deployment-verification', 'verify-deployment', 'capture-pages-deployment-url', 'source-freshness', 'check-source-freshness'];
   const textual = /\.(ts|tsx|astro|js|mjs|cjs|json|css|html|md|txt)$/;
   for (const dir of ['src', 'functions', 'public']) {
     const base = path.join(ROOT, dir);
@@ -148,4 +148,54 @@ test('the verifier is release tooling only: no site page, function or public ass
       for (const name of names) assert.ok(!text.includes(name), `${dir}/${entry} references ${name}`);
     }
   }
+});
+
+test('RS-AUTO-INTEGRITY-009 Phase B: release.yml checks 4-tuple freshness once, pins SHAs, checks staleness and remains build-only for automated triggers', () => {
+  const build = release.jobs.build!;
+  const freshness = index(build, 'release freshness check', (s) => (s.run ?? '').includes('node scripts/check-source-freshness.ts') && !(s.run ?? '').includes('--verify-not-stale'));
+  const pipeline = index(build, 'release pipeline', runs('node scripts/pipeline.ts'));
+  const e2e = index(build, 'release e2e', runs('npm run test:e2e'));
+  const staleCheck = index(build, 'release stale source-pair check', (s) => (s.run ?? '').includes('node scripts/check-source-freshness.ts') && (s.run ?? '').includes('--verify-not-stale'));
+  assert.ok(freshness < pipeline && pipeline < e2e && e2e < staleCheck, 'freshness precedes pipeline; stale check follows browser tests');
+
+  // Pipeline receives immutable pinned SHAs from freshness outputs through env, never moving refs or client_payload.
+  const pipeStep = build.steps[pipeline]!;
+  assert.equal(pipeStep.env?.PINNED_PROD_SHA, '${{ steps.freshness.outputs.production_sha }}');
+  assert.equal(pipeStep.env?.PINNED_DRAFT_SHA, '${{ steps.freshness.outputs.remodeling_sha }}');
+  assert.ok((pipeStep.run ?? '').includes('--production-sha "$PINNED_PROD_SHA" --remodeling-sha "$PINNED_DRAFT_SHA"'));
+
+  const releaseText = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.doesNotMatch(releaseText, /client_payload/, 'repository_dispatch payload must never be trusted as source authority');
+
+  // Automated triggers (schedule, repository_dispatch) remain build-only; publish still requires explicit workflow_dispatch.
+  assert.ok(releasePublish.if?.includes("needs.build.outputs.should_build == 'true'"));
+  assert.ok(releasePublish.if?.includes("github.event_name == 'workflow_dispatch'"));
+  assert.ok(releasePublish.if?.includes('inputs.publish_statistics == true'));
+});
+
+test('RS-AUTO-INTEGRITY-009 Phase C.0: both production publication paths run final publish eligibility immediately before Wrangler with no historical bypass', () => {
+  for (const [label, job] of PUBLISH) {
+    const download = index(job, `${label} artifact download`, (s) => (s.uses ?? '').startsWith('actions/download-artifact@'));
+    const guard = index(job, `${label} guard`, runs('node scripts/guard-pages-target.ts'));
+    const stale = index(job, `${label} stale check`, (s) => /git fetch --depth=1 origin main/.test(s.run ?? '') && /STALE_(DEPLOY|RELEASE)_BLOCKED/.test(s.run ?? ''));
+    const eligibility = index(job, `${label} final publish eligibility`, runs('--verify-publish-eligible'));
+    const deploy = index(job, `${label} deploy`, runs('pages deploy dist'));
+    assert.ok(download < eligibility && guard < eligibility && stale < eligibility, `${label}: eligibility must run after download, guard and stale-main check`);
+    assert.equal(eligibility, deploy - 1, `${label}: final eligibility check must run immediately before Wrangler upload`);
+
+    const step = job.steps[eligibility]!;
+    assert.equal(step.shell, 'bash', `${label}: bash shell for fail-closed eligibility step`);
+    assert.equal(step.env?.GITHUB_TOKEN, '${{ secrets.GITHUB_TOKEN }}', label);
+    assert.equal(step.env?.CLOUDFLARE_PAGES_PROJECT, '${{ vars.CLOUDFLARE_PAGES_PROJECT }}', label);
+    assert.equal(step.env?.SITE_URL, '${{ vars.SITE_URL }}', label);
+    assert.equal(step.env?.EXPECTED_SHA, '${{ github.sha }}', label);
+    assert.ok(!(step.run ?? '').includes('${{'), `${label}: no inline expression interpolation in eligibility command`);
+    for (const flag of ['--verify-publish-eligible', '--site-url "$SITE_URL"', '--pages-project "$CLOUDFLARE_PAGES_PROJECT"', '--expected-sha "$EXPECTED_SHA"', '--build-info dist/build-info.json', '--manifest artifacts/manifest.json', '--artifacts-dir artifacts']) {
+      assert.ok((step.run ?? '').includes(flag), `${label}: missing flag ${flag}`);
+    }
+    assert.doesNotMatch(step.run ?? '', /--production-pinned|--remodeling-pinned/, `${label}: historical pin flags must never bypass production eligibility`);
+  }
+  // ci.yml push publication never passes --allow-recovery-publish.
+  const ciElig = ciPublish.steps.find(runs('--verify-publish-eligible'))!;
+  assert.doesNotMatch(ciElig.run ?? '', /--allow-recovery-publish/);
 });
