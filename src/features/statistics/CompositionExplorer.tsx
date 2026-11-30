@@ -1,6 +1,7 @@
 /**
  * Interactive explorers for the composition artifact. AncestryExplorer reads production values;
- * SpatialExplorer reads remodeling values. Each table states its denominator, every Matplotlib
+ * SpatialExplorer resolves each nation's authority dynamically from production main when present
+ * or remodeling main (PROPOSED) otherwise. Each table states its denominator, every Matplotlib
  * figure ships in the light and the dark theme, and unassigned values are shown as such.
  */
 import { useMemo, useState, type ReactNode } from 'react';
@@ -11,6 +12,9 @@ import {
   countrySlug,
   fmt,
   pinnedUrl,
+  spatialLandPair,
+  spatialRecordSide,
+  spatialRecordSource,
   type AncestryCountry,
   type Composition,
   type ShareRow,
@@ -303,18 +307,27 @@ function spatialCell(c: SpatialCountry, kind: 'surface' | 'habitat', key: string
 
 export function SpatialExplorer({ data, dims }: { data: Composition; dims: FigureDims }) {
   const countries = data.spatial.countries;
-  const draft = data.sources.remodeling;
+  const hasAny = data.spatial.coverage.surface_assigned + data.spatial.coverage.habitat_assigned > 0;
   const [aId, setA] = useState(countries.find((c) => c.name === 'Reltronland')?.id ?? countries[0]?.id ?? '');
   const [bId, setB] = useState(countries.find((c) => c.name === 'Depcutland')?.id ?? countries[1]?.id ?? '');
   const [metric, setMetric] = useState<Metric>('pct');
-  if (!countries.length || !draft) {
-    return <p role="status" className="rs-notice">Spatial 3D composition is not available: the pinned remodeling source carries no spatial records. Nothing is shown in place of the missing values.</p>;
+  if (!countries.length || !hasAny) {
+    return <p role="status" className="rs-notice">Spatial 3D composition is not available: neither pinned source carries assigned spatial records. Nothing is shown in place of the missing values.</p>;
   }
   const a = countries.find((c) => c.id === aId) ?? countries[0]!;
   const b = countries.find((c) => c.id === bId) ?? countries[0]!;
   const slug = countrySlug(a.id);
+  const aSide = spatialRecordSide(a);
+  const aSrc = spatialRecordSource(data, a) ?? data.sources.production;
+  const recordSideText = aSide === 'production' ? 'Production record' : aSide === 'remodeling' ? 'Remodeling record' : 'Unassigned record';
   const note = (c: SpatialCountry) => (c.surface_status === 'ASSIGNED' || c.habitat_status === 'ASSIGNED' ? '' : ' (not assigned)');
-  const landDiffers = countries.filter((c) => c.production_land_area_million_km2 !== null && c.land_area_million_km2 !== null && c.production_land_area_million_km2 !== c.land_area_million_km2);
+  const landDiffers = countries.filter((c) => {
+    const pair = spatialLandPair(c);
+    return pair.production !== null && pair.remodeling !== null && pair.production !== pair.remodeling;
+  });
+  const sourceAuthorityCopy = aSide === 'production'
+    ? 'Production main (Reltroner/reltroner-studio), the authoritative published source. Shares are CANON_OBSERVED; derived areas and residents are CANON_DERIVED arithmetic on the same production record.'
+    : 'Remodeling main (Reltroner/reltroner-studio-remodeling). Creator-ratified inside the remodeling workspace and not published to Studio production, so these values are PROPOSED here.';
 
   return (
     <div className="space-y-10">
@@ -325,8 +338,19 @@ export function SpatialExplorer({ data, dims }: { data: Composition; dims: Figur
         </ControlBlock>
         <section aria-labelledby="spatial-national-h">
           <h2 id="spatial-national-h" className="rs-h2">{a.name} · Spatial 3D composition{a.reference ? ` (${a.reference})` : ''}</h2>
-          <p className="mt-2 text-sm text-ink-2">
-            Remodeling record <span className="font-mono text-xs">{a.pointer}.spatial_3d_canon</span>{a.spatial_status_label ? <> · status label <span className="font-mono text-xs">{a.spatial_status_label}</span></> : null} · <Status tone="proposed">PROPOSED in this observatory</Status>
+          <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-ink-2">
+            <span>{recordSideText} <span className="font-mono text-xs">{a.pointer}.spatial_3d_canon</span>{a.spatial_status_label ? <> · status label <span className="font-mono text-xs">{a.spatial_status_label}</span></> : null}</span>
+            {aSide === 'production' ? (
+              <>
+                <Status tone="canon">Shares: CANON_OBSERVED</Status>
+                <Status tone="canon">Quantities: CANON_DERIVED</Status>
+                {a.remodeling && <Status tone={a.remodeling.status === 'DIFFERENT' ? 'proposed' : 'unknown'}>Remodeling: {a.remodeling.status.replace('_', ' ').toLowerCase()}</Status>}
+              </>
+            ) : aSide === 'remodeling' ? (
+              <Status tone="proposed">PROPOSED in this observatory</Status>
+            ) : (
+              <Status tone="unknown">INSUFFICIENT_DATA</Status>
+            )}
           </p>
           <div className="mt-5 grid gap-5 lg:grid-cols-2">
             <DimensionPanel dim="land" id="spatial-surface-panel-h" tag="Land area" title="Terrestrial surface footprint"
@@ -339,7 +363,7 @@ export function SpatialExplorer({ data, dims }: { data: Composition; dims: Figur
                   <tbody>{a.surface.map((r) => <tr key={r.key}><th scope="row">{r.label}</th><td className="num">{fmt(r.pct)}%</td><td className="num">{r.area_million_km2 === null ? 'No land area' : fmt(r.area_million_km2)}</td></tr>)}</tbody>
                   <tfoot><tr><th scope="row">Total</th><td className="num">{fmt(a.surface.reduce((s, r) => s + r.pct, 0))}%</td><td className="num">{a.land_area_million_km2 === null ? '—' : fmt(a.land_area_million_km2)}</td></tr></tfoot>
                 </Table>
-              ) : <p role="status" className="rs-notice">Not assigned in the remodeling record; not zero.</p>}
+              ) : <p role="status" className="rs-notice">Not assigned in the authoritative record; not zero.</p>}
             </DimensionPanel>
             <DimensionPanel dim="residents" id="spatial-habitat-panel-h" tag="Residents" title="Principal home habitats"
               description={<>Denominator: {fmt(a.population_billion)} billion unique usual residents{a.habitat_denominator ? ` (“${a.habitat_denominator}”)` : ''}. Not land area and not urbanization.</>}>
@@ -351,7 +375,7 @@ export function SpatialExplorer({ data, dims }: { data: Composition; dims: Figur
                   <tbody>{a.habitats.map((r) => <tr key={r.key}><th scope="row">{r.label}</th><td className="num">{fmt(r.pct)}%</td><td className="num">{fmt(r.absolute_billion)}</td></tr>)}</tbody>
                   <tfoot><tr><th scope="row">Total</th><td className="num">{fmt(a.habitats.reduce((s, r) => s + r.pct, 0))}%</td><td className="num">{fmt(a.population_billion)}</td></tr></tfoot>
                 </Table>
-              ) : <p role="status" className="rs-notice">Not assigned in the remodeling record; not zero.</p>}
+              ) : <p role="status" className="rs-notice">Not assigned in the authoritative record; not zero.</p>}
             </DimensionPanel>
           </div>
           <div className="rs-card mt-5 p-5">
@@ -430,17 +454,20 @@ export function SpatialExplorer({ data, dims }: { data: Composition; dims: Figur
         </div>
         {landDiffers.length > 0 && (
           <>
-            <p className="mt-5 text-sm text-ink-2">Land areas that differ between the two sources. Spatial figures use the remodeling value of the same record; the production value is shown for comparison and is never mixed into a spatial calculation.</p>
+            <p className="mt-5 text-sm text-ink-2">Land areas that differ between the two sources. Each nation&apos;s spatial figures use the land area of its own authoritative record only; the other repository&apos;s value is shown for comparison and is never mixed into a spatial calculation.</p>
             <Table caption="Land areas that differ between production and remodeling">
-              <thead><tr><th scope="col">Nation</th><th scope="col" className="num">Production (M km²)</th><th scope="col" className="num">Remodeling (M km²)</th><th scope="col">Remodeling status label</th></tr></thead>
-              <tbody>{landDiffers.map((c) => <tr key={c.id}><th scope="row">{c.name}</th><td className="num">{fmt(c.production_land_area_million_km2!)}</td><td className="num">{fmt(c.land_area_million_km2!)}</td><td className="break-all font-mono text-xs">{c.land_area_status_label ?? '—'}</td></tr>)}</tbody>
+              <thead><tr><th scope="col">Nation</th><th scope="col" className="num">Production (M km²)</th><th scope="col" className="num">Remodeling (M km²)</th><th scope="col">Status label</th></tr></thead>
+              <tbody>{landDiffers.map((c) => {
+                const pair = spatialLandPair(c);
+                return <tr key={c.id}><th scope="row">{c.name}</th><td className="num">{fmt(pair.production!)}</td><td className="num">{fmt(pair.remodeling!)}</td><td className="break-all font-mono text-xs">{c.land_area_status_label ?? '—'}</td></tr>;
+              })}</tbody>
             </Table>
           </>
         )}
       </section>
 
-      <SourceBlock title="Source and authority" source={draft} pointer={`${a.pointer}.spatial_3d_canon`}
-        authority="Remodeling main (Reltroner/reltroner-studio-remodeling). Creator-ratified inside the remodeling workspace and not published to Studio production, so these values are PROPOSED here.">
+      <SourceBlock title="Source and authority" source={aSrc} pointer={`${a.pointer}.spatial_3d_canon`}
+        authority={sourceAuthorityCopy}>
         <ul className="mt-4 list-disc space-y-2 pl-5 text-sm text-ink-2">{data.unknowns.slice(4).map((u) => <li key={u}>{u}</li>)}</ul>
       </SourceBlock>
     </div>

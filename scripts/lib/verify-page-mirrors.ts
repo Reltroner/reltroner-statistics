@@ -46,8 +46,13 @@ export function verifyPageBuild(dist: string, root: string) {
   assert.ok(!fs.readFileSync(path.join(dist, '404.html'), 'utf8').includes('rel="alternate"'), 'the not-found page links no mirror');
   // 3. Numbers in mirrors equal the published data files.
   const composition = readJson(dist, '/data/composition.json');
+  const expectedSpatialRole = composition.spatial.authority === 'PRODUCTION_MAIN'
+    ? 'production'
+    : composition.spatial.authority === 'MIXED_PRODUCTION_AND_REMODELING'
+      ? 'mixed'
+      : 'remodeling';
   const spatial = mirrors.get('/statistics/spatial/')!;
-  assert.equal(spatial.source_role, 'remodeling');
+  assert.equal(spatial.source_role, expectedSpatialRole);
   const habitat = spatial.data.find((d: Any) => d.data_id === 'data-spatial-home-habitat');
   const surface = spatial.data.find((d: Any) => d.data_id === 'data-spatial-surface-footprint');
   let compared = 0;
@@ -108,8 +113,14 @@ export async function verifyPageRuntime(base: string, client: Client, dist: stri
   assert.match(await md.text(), /^# Spatial 3D composition/);
   assert.equal((await fetch(`${base}/ai/pages/_root.json`)).status, 200);
   // REST.
+  const composition = JSON.parse(fs.readFileSync(path.join(dist, 'data', 'composition.json'), 'utf8')) as Any;
+  const expectedSpatialRole = composition.spatial.authority === 'PRODUCTION_MAIN'
+    ? 'production'
+    : composition.spatial.authority === 'MIXED_PRODUCTION_AND_REMODELING'
+      ? 'mixed'
+      : 'remodeling';
   const exact = await get(`/api/v1/pages/resolve?url=${q('https://statistics.reltroner.com/statistics/spatial/')}`);
-  assert.deepEqual([exact.r.status, exact.body.data.page.page_id, exact.body.data.page.source_role], [200, '/statistics/spatial/', 'remodeling']);
+  assert.deepEqual([exact.r.status, exact.body.data.page.page_id, exact.body.data.page.source_role], [200, '/statistics/spatial/', expectedSpatialRole]);
   const slash = await get(`/api/v1/pages/resolve?url=${q('https://statistics.reltroner.com/statistics/spatial')}`);
   assert.deepEqual(slash.body.data.resolution.normalizations, ['TRAILING_SLASH_ADDED']);
   for (const [url, status, code] of [['https://evil.example/statistics/spatial/', 422, 'FOREIGN_ORIGIN'], ['/statistics/../build-info.json', 422, 'PATH_NOT_CANONICAL'], ['/statistics/spatial-3d/', 404, 'PAGE_NOT_FOUND']] as const) {
@@ -120,9 +131,8 @@ export async function verifyPageRuntime(base: string, client: Client, dist: stri
   const dyn = await get(`/api/v1/pages/resolve?url=${q(`https://statistics.reltroner.com/drift/${findings.at(-1)!.id}/`)}`);
   assert.deepEqual([dyn.r.status, dyn.body.data.page.route_pattern], [200, '/drift/[id]/']);
   const ctx = await get(`/api/v1/pages/context?path=${q('/statistics/spatial/')}`);
-  assert.deepEqual(ctx.body.data.data.map((d: Any) => d.data_id), ['data-spatial-surface-footprint', 'data-spatial-home-habitat', 'data-spatial-geometry']);
+  assert.deepEqual(ctx.body.data.data.slice(0, 3).map((d: Any) => d.data_id), ['data-spatial-surface-footprint', 'data-spatial-home-habitat', 'data-spatial-geometry']);
   const sec = await get(`/api/v1/pages/section?path=${q('/statistics/spatial/')}&section=data-spatial-home-habitat`);
-  const composition = JSON.parse(fs.readFileSync(path.join(dist, 'data', 'composition.json'), 'utf8')) as Any;
   const nation = composition.spatial.countries.find((c: Any) => c.habitats.length);
   assert.equal(sec.body.data.rows.find((r: Any) => r.country_id === nation.id && r.habitat === nation.habitats[0].key).share_pct, nation.habitats[0].pct);
   // MCP: the same operations, the same bytes.

@@ -17,7 +17,11 @@ const composition = getComposition();
       'Any value you supply (a growth rate, a what-if share, a score) makes the result a SCENARIO. No calculator output is canon, and nothing is written to a source.',
       'There is no empirical forecast: the source holds one or two observed points per indicator, so projections are assumption-driven and labeled INSUFFICIENT_DATA_FOR_EMPIRICAL_FORECAST.',
       'Backcasts are conditional hypotheses. The source has no annual series, and no year between its sparse values is interpolated or shown as observed.',
-      'Spatial 3D values come from remodeling main and stay PROPOSED. Land-area and resident denominators are never mixed, and a missing value is unknown, not zero.',
+      composition.spatial.authority === 'PRODUCTION_MAIN'
+        ? 'Spatial 3D values in this snapshot come from production main (CANON_OBSERVED shares, CANON_DERIVED quantities). Land-area and resident denominators are never mixed, and a missing value is unknown, not zero.'
+        : composition.spatial.authority === 'MIXED_PRODUCTION_AND_REMODELING'
+          ? 'Spatial 3D values resolve per nation from production main (canon) when present or remodeling main (PROPOSED) otherwise. Land-area and resident denominators are never mixed, and a missing value is unknown, not zero.'
+          : 'Spatial 3D values come from remodeling main and stay PROPOSED. Land-area and resident denominators are never mixed, and a missing value is unknown, not zero.',
       `Only ${Object.keys(FORMULAS).length} allowlisted formulas run; rates outside ${LIMITS.RATE_MIN_PCT}% to ${LIMITS.RATE_MAX_PCT}% per year and horizons over ${LIMITS.MAX_PERIODS} years are rejected, never clamped.`,
     ]}
   />

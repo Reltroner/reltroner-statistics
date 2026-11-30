@@ -11,7 +11,7 @@
  * Full precision is kept; rounding happens only in show() and in the interfaces.
  */
 import { MAX_SUPPORTED_BAC, formatBac, yearsBetween } from './calendar.ts';
-import { ANCESTRIES, HABITATS, SHARE_TOLERANCE, SURFACES, derive, type Composition } from './composition.ts';
+import { ANCESTRIES, HABITATS, SHARE_TOLERANCE, SURFACES, derive, spatialDerivedStatus, spatialRecordSide, spatialRecordSource, spatialShareStatus, type Composition } from './composition.ts';
 import type { EpistemicStatus } from './status.ts';
 
 export const CALC_RESULT_SCHEMA = 'reltroner-calculator-result.v1';
@@ -385,20 +385,30 @@ function dimensionBaseline(ev: CalcEvidence, entityId: string, dimension: Dimens
       denominatorText: 'residents of the nation (production main, Year 0)', rows: c.rows, source: ref(src, `${c.pointer}.ancestry_primary_pct`), denominatorSource: ref(src, `${c.pointer}.population_billion`),
     };
   }
-  const src = comp.sources.remodeling;
   const s = comp.spatial.countries.find((x) => x.id === entityId);
-  if (!src || !s) throw missing('VALUE_NOT_ASSIGNED', `${name}: no Spatial 3D record in the pinned remodeling source.`, 'entity_id');
+  if (!s) throw missing('VALUE_NOT_ASSIGNED', `${name}: no assigned Spatial 3D record in the pinned sources.`, 'entity_id');
+  if (dimension === 'habitat' && s.habitat_status !== 'ASSIGNED') {
+    throw missing('VALUE_NOT_ASSIGNED', `${s.name}: principal home habitats are not assigned (unknown, not zero).`, 'entity_id');
+  }
+  if (dimension === 'surface' && (s.surface_status !== 'ASSIGNED' || s.land_area_million_km2 === null)) {
+    throw missing('VALUE_NOT_ASSIGNED', `${s.name}: the terrestrial surface footprint or the national land area is not assigned (unknown, not zero).`, 'entity_id');
+  }
+  const side = spatialRecordSide(s);
+  const src = spatialRecordSource(comp, s);
+  if (side === 'none' || !src) throw missing('VALUE_NOT_ASSIGNED', `${name}: no assigned Spatial 3D record in the pinned sources.`, 'entity_id');
+  const role: CalcSourceRole = side === 'production' ? 'production' : 'remodeling';
+  const shareStatus = spatialShareStatus(s) === 'CANON_OBSERVED' ? 'CANON_OBSERVED' : 'PROPOSED';
+  const derivedStatus = spatialDerivedStatus(s) === 'CANON_DERIVED' ? 'CANON_DERIVED' : 'PROPOSED';
+  const sideText = role === 'production' ? 'production main' : 'remodeling main';
   if (dimension === 'habitat') {
-    if (s.habitat_status !== 'ASSIGNED') throw missing('VALUE_NOT_ASSIGNED', `${s.name}: principal home habitats are not assigned (unknown, not zero).`, 'entity_id');
     return {
-      name: s.name, role: 'remodeling', derivedStatus: 'PROPOSED', shareStatus: 'PROPOSED', denominator: s.population_billion, denominatorLabel: 'Unique usual residents', denominatorUnit: 'billion residents', resultUnit: 'billion residents',
-      denominatorText: 'unique usual residents of the nation (remodeling main, Year 0)', rows: s.habitats, source: ref(src, `${s.pointer}.spatial_3d_canon.principal_habitat_pct`), denominatorSource: ref(src, `${s.pointer}.population_billion`),
+      name: s.name, role, derivedStatus, shareStatus, denominator: s.population_billion, denominatorLabel: 'Unique usual residents', denominatorUnit: 'billion residents', resultUnit: 'billion residents',
+      denominatorText: `unique usual residents of the nation (${sideText}, Year 0)`, rows: s.habitats, source: ref(src, `${s.pointer}.spatial_3d_canon.principal_habitat_pct`), denominatorSource: ref(src, `${s.pointer}.population_billion`),
     };
   }
-  if (s.surface_status !== 'ASSIGNED' || s.land_area_million_km2 === null) throw missing('VALUE_NOT_ASSIGNED', `${s.name}: the terrestrial surface footprint or the national land area is not assigned (unknown, not zero).`, 'entity_id');
   return {
-    name: s.name, role: 'remodeling', derivedStatus: 'PROPOSED', shareStatus: 'PROPOSED', denominator: s.land_area_million_km2, denominatorLabel: 'National terrestrial land area', denominatorUnit: 'million km²', resultUnit: 'million km²',
-    denominatorText: 'national terrestrial land area (remodeling main, Year 0)', rows: s.surface, source: ref(src, `${s.pointer}.spatial_3d_canon.land_surface_pct`), denominatorSource: ref(src, `${s.pointer}.land_area_million_km2`),
+    name: s.name, role, derivedStatus, shareStatus, denominator: s.land_area_million_km2!, denominatorLabel: 'National terrestrial land area', denominatorUnit: 'million km²', resultUnit: 'million km²',
+    denominatorText: `national terrestrial land area (${sideText}, Year 0)`, rows: s.surface, source: ref(src, `${s.pointer}.spatial_3d_canon.land_surface_pct`), denominatorSource: ref(src, `${s.pointer}.land_area_million_km2`),
   };
 }
 function categoryRow(b: DimensionBaseline, dimension: Dimension, category: string) {
@@ -458,7 +468,11 @@ function shareCalc(ev: CalcEvidence, req: Extract<CalculateRequest, { formula: S
     { key: 'source_share', label: `${b.name} · ${row.label} share`, value: row.pct, unit: '%', owner: 'SOURCE_ASSIGNED', status: b.shareStatus, period: 'Year 0', source: b.source },
   ];
   const common = { title: `${b.name} · ${row.label}`, denominator: b.denominatorText, baseline_period: 'Year 0', source_role: b.role, source: b.source, result_unit: b.resultUnit };
-  const roleNote = b.role === 'remodeling' ? ['Spatial 3D values come from remodeling main: ratified in the remodeling workspace, not published production canon.'] : ['Primary ancestry is not a biological species classification.'];
+  const roleNote = b.role === 'remodeling'
+    ? ['Spatial 3D values come from remodeling main: ratified in the remodeling workspace, not published production canon.']
+    : dimension === 'ancestry'
+      ? ['Primary ancestry is not a biological species classification.']
+      : ['Spatial 3D values come from production main (canon). Land-area and resident denominators are never mixed.'];
   if (req.share_pct === undefined) {
     return finish(req, req.formula, {
       ...common, inputs, result_label: `${b.name} · ${row.label} (${show(row.pct, '%')} of ${b.denominatorLabel.toLowerCase()})`, result_value: sourceValue, result_status: b.derivedStatus,

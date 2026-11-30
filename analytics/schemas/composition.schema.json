@@ -379,11 +379,17 @@
       "properties": {
         "authority": {
           "type": "string",
-          "const": "REMODELING_MAIN_CREATOR_RATIFIED_NOT_PRODUCTION"
+          "enum": [
+            "PRODUCTION_MAIN",
+            "MIXED_PRODUCTION_AND_REMODELING",
+            "REMODELING_MAIN_CREATOR_RATIFIED_NOT_PRODUCTION"
+          ]
         },
         "status": {
           "type": "string",
           "enum": [
+            "CANON_OBSERVED",
+            "MIXED",
             "PROPOSED",
             "INSUFFICIENT_DATA"
           ]
@@ -413,6 +419,38 @@
                   "DEVELOPMENT_5"
                 ]
               },
+              "source_side": {
+                "type": "string",
+                "enum": [
+                  "production",
+                  "remodeling",
+                  "none"
+                ]
+              },
+              "authority": {
+                "type": "string",
+                "enum": [
+                  "PRODUCTION_MAIN",
+                  "REMODELING_MAIN_CREATOR_RATIFIED_NOT_PRODUCTION",
+                  "UNASSIGNED"
+                ]
+              },
+              "share_status": {
+                "type": "string",
+                "enum": [
+                  "CANON_OBSERVED",
+                  "PROPOSED",
+                  "INSUFFICIENT_DATA"
+                ]
+              },
+              "derived_status": {
+                "type": "string",
+                "enum": [
+                  "CANON_DERIVED",
+                  "PROPOSED",
+                  "INSUFFICIENT_DATA"
+                ]
+              },
               "population_billion": {
                 "type": "number"
               },
@@ -429,6 +467,18 @@
                 ]
               },
               "production_population_billion": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "remodeling_land_area_million_km2": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "remodeling_population_billion": {
                 "type": [
                   "number",
                   "null"
@@ -583,6 +633,109 @@
               },
               "pointer": {
                 "type": "string"
+              },
+              "remodeling": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "IDENTICAL",
+                      "DIFFERENT",
+                      "NOT_ASSIGNED",
+                      "RECORD_ABSENT"
+                    ]
+                  },
+                  "land_area_million_km2": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "population_billion": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "surface": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "enum": [
+                            "nature_minimal_intervention",
+                            "urban_active",
+                            "urban_operational_low_or_biological_zero",
+                            "urban_dormant"
+                          ]
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "pct": {
+                          "type": "number"
+                        },
+                        "area_million_km2": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "label",
+                        "pct",
+                        "area_million_km2"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "habitats": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "enum": [
+                            "surface_land",
+                            "underground",
+                            "underwater",
+                            "floating"
+                          ]
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "pct": {
+                          "type": "number"
+                        },
+                        "absolute_billion": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "label",
+                        "pct",
+                        "absolute_billion"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "status",
+                  "land_area_million_km2",
+                  "population_billion",
+                  "surface",
+                  "habitats"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [
@@ -622,6 +775,16 @@
               "maximum": 9007199254740991
             },
             "countries": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "production_assigned": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "remodeling_assigned": {
               "type": "integer",
               "minimum": 0,
               "maximum": 9007199254740991
