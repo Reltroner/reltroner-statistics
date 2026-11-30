@@ -12,14 +12,16 @@
  *     --production-sha <40-hex> --remodeling-sha <40-hex> \
  *     [--production-pinned] [--remodeling-pinned] [--manifest artifacts/manifest.json]
  *
- * Final publication eligibility check (Phase C.0, inside statistics-production lock right before Wrangler):
+ * Final publication eligibility check (Phase C.0/C, inside statistics-production lock right before Wrangler):
  *   node scripts/check-source-freshness.ts --verify-publish-eligible \
  *     --site-url https://statistics.reltroner.com --pages-project reltroner-statistics \
  *     --expected-sha <40-hex> --build-info dist/build-info.json --manifest artifacts/manifest.json \
- *     [--artifacts-dir artifacts] [--allow-recovery-publish]
+ *     [--artifacts-dir artifacts] [--allow-recovery-publish] [--allow-duplicate-noop] \
+ *     [--github-output <file>] [--step-summary <file>]
  *
  * stdout: single deterministic JSON object. stderr: progress / diagnostics.
- * Exit 0 on fresh/no-op/build-required/eligible, 1 on fail-closed error or stale/duplicate block, 2 on usage error.
+ * Exit 0 on fresh/no-op/build-required/eligible (and verified duplicate no-op when --allow-duplicate-noop is set),
+ * 1 on fail-closed error or stale/duplicate block, 2 on usage error.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -28,7 +30,9 @@ import { createClient, parseArgs, ROOT } from './lib/context.ts';
 import {
   checkSourceFreshness,
   createLiveIdentityFetcher,
+  formatDuplicateNoOpSummary,
   formatGitHubOutputs,
+  formatPublishEligibilityOutputs,
   verifyPublishEligibility,
   verifySourcePairNotStale,
 } from './lib/source-freshness.ts';
@@ -38,8 +42,8 @@ let args: Record<string, string | true>;
 try {
   args = parseArgs(
     process.argv.slice(2),
-    ['--site-url', '--pages-project', '--expected-sha', '--statistics-sha', '--production-sha', '--remodeling-sha', '--build-info', '--manifest', '--artifacts-dir', '--github-output'],
-    ['--verify-not-stale', '--verify-publish-eligible', '--allow-recovery-build', '--allow-recovery-publish', '--force', '--production-pinned', '--remodeling-pinned'],
+    ['--site-url', '--pages-project', '--expected-sha', '--statistics-sha', '--production-sha', '--remodeling-sha', '--build-info', '--manifest', '--artifacts-dir', '--github-output', '--step-summary'],
+    ['--verify-not-stale', '--verify-publish-eligible', '--allow-recovery-build', '--allow-recovery-publish', '--allow-duplicate-noop', '--force', '--production-pinned', '--remodeling-pinned'],
   );
 } catch (err) {
   process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -84,9 +88,16 @@ if (flag('--verify-publish-eligible')) {
     manifest,
     artifactsDir: artifactsDirArg ? resolveFile(artifactsDirArg) : undefined,
     allowRecoveryPublish: flag('--allow-recovery-publish'),
+    allowDuplicateNoOp: flag('--allow-duplicate-noop'),
     client,
     fetchLiveIdentity: createLiveIdentityFetcher(),
   });
+  const outFile = str('--github-output');
+  if (outFile) fs.appendFileSync(outFile, formatPublishEligibilityOutputs(result), 'utf8');
+  const summaryFile = str('--step-summary');
+  if (summaryFile && result.status === 'DUPLICATE_RELEASE_ALREADY_PUBLISHED' && result.already_published && result.exit_code === 0) {
+    fs.appendFileSync(summaryFile, formatDuplicateNoOpSummary(result), 'utf8');
+  }
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`, () => process.exit(result.exit_code));
 } else if (flag('--verify-not-stale')) {
   const prodSha = str('--production-sha');
@@ -132,6 +143,6 @@ if (flag('--verify-publish-eligible')) {
     fetchLiveIdentity: createLiveIdentityFetcher(),
   });
   const outFile = str('--github-output');
-  if (outFile) fs.appendFileSync(outFile, formatGitHubOutputs(result), 'utf8');
+  if (outFile) fs.appendFileSync(outFile, formatGitHubOutputs(result, process.env.STATISTICS_AUTO_PUBLISH_ENABLED), 'utf8');
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`, () => process.exit(result.exit_code));
 }

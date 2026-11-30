@@ -32,7 +32,12 @@ export interface PublishedIdentity {
   production_sha: string;
   remodeling_sha: string;
   rules_version: string;
-  semantic_digest: string | null;
+  semantic_digest: string;
+}
+
+/** Exact opt-in guard for STATISTICS_AUTO_PUBLISH_ENABLED: only literal lowercase 'true' enables auto-publication. */
+export function isAutoPublishEnabled(raw: string | undefined | null): boolean {
+  return raw === 'true';
 }
 
 export interface ResolvedSourcePair {
@@ -144,7 +149,10 @@ export function parseLiveBuildInfo(rawText: string): LiveIdentityRead {
   if (typeof draftSha !== 'string' || !SHA_RE.test(draftSha)) {
     return { ok: false, kind: 'LIVE_IDENTITY_MALFORMED', error: `Missing or invalid sources.remodeling SHA: ${String(draftSha)}` };
   }
-  const digest = typeof obj.semantic_digest === 'string' && obj.semantic_digest.trim() ? obj.semantic_digest : null;
+  const digest = obj.semantic_digest;
+  if (typeof digest !== 'string' || !SHA256_HEX_RE.test(digest)) {
+    return { ok: false, kind: 'LIVE_IDENTITY_MALFORMED', error: `Missing or invalid semantic_digest: ${String(digest)}` };
+  }
   return {
     ok: true,
     identity: {
@@ -535,13 +543,14 @@ export interface VerifyPublishEligibilityOptions {
   artifactsDir?: string | undefined;
   rulesVersion?: string;
   allowRecoveryPublish?: boolean;
+  allowDuplicateNoOp?: boolean;
   client: Pick<GitHubClient, 'getCommit'>;
   fetchLiveIdentity: LiveIdentityFetcher;
 }
 
 const RACE_WINDOW_NOTE = 'Final verification proves candidate identity equals current GitHub main across Statistics, Studio and Remodeling immediately prior to Wrangler upload; commits landing during the external Cloudflare Pages upload remain an unavoidable non-atomic window.';
 
-function parseCandidateBuildInfo(value: unknown): { ok: true; identity: PublishedIdentity & { semantic_digest: string } } | { ok: false; error: string } {
+function parseCandidateBuildInfo(value: unknown): { ok: true; identity: PublishedIdentity } | { ok: false; error: string } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: 'dist/build-info.json must be a JSON object' };
   const obj = value as Record<string, unknown>;
   if (obj.schema_version !== BUILD_INFO_SCHEMA) return { ok: false, error: `Unexpected build-info schema_version: ${String(obj.schema_version)}` };
@@ -782,7 +791,7 @@ export async function verifyPublishEligibility(opts: VerifyPublishEligibilityOpt
         status: 'DUPLICATE_RELEASE_ALREADY_PUBLISHED',
         eligible: false,
         already_published: true,
-        exit_code: 1,
+        exit_code: opts.allowDuplicateNoOp ? 0 : 1,
         reason: `DUPLICATE_RELEASE_ALREADY_PUBLISHED: ${siteOrigin} already serves this exact 4-tuple identity and semantic digest (${cand.statistics_commit.slice(0, 12)} / ${cand.production_sha.slice(0, 12)} / ${cand.remodeling_sha.slice(0, 12)} / ${cand.rules_version}).`,
       };
     }
@@ -799,17 +808,47 @@ export async function verifyPublishEligibility(opts: VerifyPublishEligibilityOpt
   };
 }
 
-export function formatGitHubOutputs(result: FreshnessResult): string {
+export function formatGitHubOutputs(result: FreshnessResult, autoPublishEnabled?: string | undefined): string {
   const safe = (v: string) => v.replace(/[\r\n]+/g, ' ').trim();
   const lines = [
     `should_build=${result.should_build ? 'true' : 'false'}`,
     `status=${safe(result.status)}`,
+    `auto_publish_authorized=${isAutoPublishEnabled(autoPublishEnabled) ? 'true' : 'false'}`,
     `production_sha=${safe(result.candidate.production_sha ?? '')}`,
     `remodeling_sha=${safe(result.candidate.remodeling_sha ?? '')}`,
     `production_pinned=${result.candidate.production_pinned ? 'true' : 'false'}`,
     `remodeling_pinned=${result.candidate.remodeling_pinned ? 'true' : 'false'}`,
     `changed_fields=${safe(result.changed_fields.join(','))}`,
     `reason=${safe(result.reason)}`,
+  ];
+  return `${lines.join('\n')}\n`;
+}
+
+export function formatPublishEligibilityOutputs(result: PublishEligibilityResult): string {
+  const safe = (v: string) => v.replace(/[\r\n]+/g, ' ').trim();
+  const shouldDeploy = result.eligible && result.status === 'ELIGIBLE_FOR_PUBLICATION';
+  const lines = [
+    `should_deploy=${shouldDeploy ? 'true' : 'false'}`,
+    `eligible=${result.eligible ? 'true' : 'false'}`,
+    `already_published=${result.already_published ? 'true' : 'false'}`,
+    `status=${safe(result.status)}`,
+    `reason=${safe(result.reason)}`,
+  ];
+  return `${lines.join('\n')}\n`;
+}
+
+export function formatDuplicateNoOpSummary(result: PublishEligibilityResult): string {
+  const lines = [
+    `### Statistics publication — ${result.status} (no-op)`,
+    `- site_url: ${result.target.site_url}`,
+    `- pages_project: ${result.target.pages_project}`,
+    `- statistics_commit: ${result.candidate.statistics_commit ?? 'unknown'}`,
+    `- production: ${result.candidate.production_sha ?? 'unknown'}`,
+    `- remodeling: ${result.candidate.remodeling_sha ?? 'unknown'}`,
+    `- rules_version: ${result.candidate.rules_version ?? 'unknown'}`,
+    `- semantic_digest: ${result.candidate.semantic_digest ?? 'unknown'}`,
+    `- reason: ${result.reason}`,
+    '- Wrangler deployment and post-deploy verification were skipped because live production already serves this exact verified identity.',
   ];
   return `${lines.join('\n')}\n`;
 }

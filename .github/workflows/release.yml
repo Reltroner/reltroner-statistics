@@ -37,6 +37,7 @@ jobs:
     outputs:
       should_build: ${{ steps.freshness.outputs.should_build }}
       freshness_status: ${{ steps.freshness.outputs.status }}
+      auto_publish_authorized: ${{ steps.freshness.outputs.auto_publish_authorized }}
       production_sha: ${{ steps.freshness.outputs.production_sha }}
       remodeling_sha: ${{ steps.freshness.outputs.remodeling_sha }}
       digest: ${{ steps.summary.outputs.digest }}
@@ -53,10 +54,11 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FRESHNESS_SITE_URL: ${{ vars.SITE_URL || 'https://statistics.reltroner.com' }}
           STATISTICS_SHA: ${{ github.sha }}
-          PROD_SHA: ${{ github.event.inputs.production_sha }}
-          DRAFT_SHA: ${{ github.event.inputs.remodeling_sha }}
+          PROD_SHA: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.production_sha || '' }}
+          DRAFT_SHA: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.remodeling_sha || '' }}
           PUBLISH_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_statistics == true }}
           ALLOW_RECOVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_recovery_build == true }}
+          STATISTICS_AUTO_PUBLISH_ENABLED: ${{ vars.STATISTICS_AUTO_PUBLISH_ENABLED }}
         shell: bash
         run: |
           set -euo pipefail
@@ -176,7 +178,14 @@ jobs:
   publish:
     name: Publish to Cloudflare Pages
     needs: build
-    if: needs.build.outputs.should_build == 'true' && github.event_name == 'workflow_dispatch' && inputs.publish_statistics == true && github.ref == 'refs/heads/main' && vars.CLOUDFLARE_PAGES_PROJECT == 'reltroner-statistics' && (vars.SITE_URL == 'https://reltroner-statistics.pages.dev' || vars.SITE_URL == 'https://statistics.reltroner.com')
+    if: >-
+      needs.build.outputs.should_build == 'true'
+      && github.ref == 'refs/heads/main'
+      && vars.CLOUDFLARE_PAGES_PROJECT == 'reltroner-statistics'
+      && (
+        (github.event_name == 'workflow_dispatch' && inputs.publish_statistics == true && (vars.SITE_URL == 'https://reltroner-statistics.pages.dev' || vars.SITE_URL == 'https://statistics.reltroner.com'))
+        || ((github.event_name == 'schedule' || (github.event_name == 'repository_dispatch' && github.event.action == 'reltroner-source-changed')) && vars.STATISTICS_AUTO_PUBLISH_ENABLED == 'true' && needs.build.outputs.auto_publish_authorized == 'true' && vars.SITE_URL == 'https://statistics.reltroner.com')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
@@ -215,21 +224,25 @@ jobs:
             echo "STALE_RELEASE_BLOCKED: main advanced during the release candidate build"
             exit 1
           }
-      - name: Phase C.0 — enforce current Statistics, Studio and Remodeling main identities before upload
+      - id: publish_eligibility
+        name: Phase C.0 — enforce current Statistics, Studio and Remodeling main identities before upload
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
           SITE_URL: ${{ vars.SITE_URL }}
           EXPECTED_SHA: ${{ github.sha }}
           ALLOW_RECOVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_recovery_build == true }}
+          ALLOW_DUPLICATE_NOOP: ${{ github.event_name == 'schedule' || (github.event_name == 'repository_dispatch' && github.event.action == 'reltroner-source-changed') }}
         shell: bash
         run: |
           set -euo pipefail
           # Historical pinned sources never bypass final production freshness checks.
-          ARGS=(--verify-publish-eligible --site-url "$SITE_URL" --pages-project "$CLOUDFLARE_PAGES_PROJECT" --expected-sha "$EXPECTED_SHA" --build-info dist/build-info.json --manifest artifacts/manifest.json --artifacts-dir artifacts)
+          ARGS=(--verify-publish-eligible --site-url "$SITE_URL" --pages-project "$CLOUDFLARE_PAGES_PROJECT" --expected-sha "$EXPECTED_SHA" --build-info dist/build-info.json --manifest artifacts/manifest.json --artifacts-dir artifacts --github-output "$GITHUB_OUTPUT" --step-summary "$GITHUB_STEP_SUMMARY")
           if [ "${ALLOW_RECOVERY:-false}" = "true" ]; then ARGS+=(--allow-recovery-publish); fi
+          if [ "${ALLOW_DUPLICATE_NOOP:-false}" = "true" ]; then ARGS+=(--allow-duplicate-noop); fi
           node scripts/check-source-freshness.ts "${ARGS[@]}"
       - name: Deploy static build (Statistics only; Studio is never deployed from here)
+        if: steps.publish_eligibility.outputs.should_deploy == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -239,9 +252,11 @@ jobs:
       # RS-DEPLOY-SHA-005: the unique URL comes from this run's Wrangler output only and is artifact evidence, not custom-domain proof.
       - name: Capture this run's unique Statistics deployment URL
         id: pages_deployment
+        if: steps.publish_eligibility.outputs.should_deploy == 'true'
         shell: bash
         run: node scripts/capture-pages-deployment-url.ts "$RUNNER_TEMP/wrangler-pages-deploy.log" >> "$GITHUB_OUTPUT"
       - name: Verify the live site serves this exact build (unique deployment, then bounded convergence of SITE_URL)
+        if: steps.publish_eligibility.outputs.should_deploy == 'true'
         env:
           SITE_URL: ${{ vars.SITE_URL }}
           EXPECTED_SHA: ${{ github.sha }}
@@ -249,19 +264,28 @@ jobs:
         shell: bash
         run: node scripts/verify-deployment.ts "$SITE_URL" --expected-sha "$EXPECTED_SHA" --deployment-url "$DEPLOYMENT_URL" --require-current-main
       - name: Verify live PAGE-004 16 MCP tools after explicit custom-domain release
-        if: vars.SITE_URL == 'https://statistics.reltroner.com'
+        if: steps.publish_eligibility.outputs.should_deploy == 'true' && vars.SITE_URL == 'https://statistics.reltroner.com'
         run: node scripts/verify-remote-mcp.mjs --expected-sha "${{ github.sha }}" --profile page-aware-v1
 
   not-configured:
     name: Publication held — explicit authorization required
     needs: build
-    if: needs.build.outputs.should_build == 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish_statistics != true || vars.CLOUDFLARE_PAGES_PROJECT != 'reltroner-statistics' || (vars.SITE_URL != 'https://reltroner-statistics.pages.dev' && vars.SITE_URL != 'https://statistics.reltroner.com'))
+    if: >-
+      needs.build.outputs.should_build == 'true'
+      && !(
+        github.ref == 'refs/heads/main'
+        && vars.CLOUDFLARE_PAGES_PROJECT == 'reltroner-statistics'
+        && (
+          (github.event_name == 'workflow_dispatch' && inputs.publish_statistics == true && (vars.SITE_URL == 'https://reltroner-statistics.pages.dev' || vars.SITE_URL == 'https://statistics.reltroner.com'))
+          || ((github.event_name == 'schedule' || (github.event_name == 'repository_dispatch' && github.event.action == 'reltroner-source-changed')) && vars.STATISTICS_AUTO_PUBLISH_ENABLED == 'true' && needs.build.outputs.auto_publish_authorized == 'true' && vars.SITE_URL == 'https://statistics.reltroner.com')
+        )
+      )
     runs-on: ubuntu-latest
     steps:
       - run: |
           {
             echo "### RC-DEPLOY-01 PUBLICATION_HELD"
             echo "The release candidate passed all build gates; no Pages publish or DNS change was attempted."
-            echo "Publishing requires an explicit workflow_dispatch with publish_statistics=true and exact Statistics-only variables,"
-            echo "Cloudflare credentials plus production environment approval. Only Statistics pages.dev bootstrap or the sole active statistics.reltroner.com custom domain is allowed."
+            echo "Publishing requires either an explicit workflow_dispatch with publish_statistics=true on main, or opt-in autonomous publication (STATISTICS_AUTO_PUBLISH_ENABLED=true on main for schedule or reltroner-source-changed)"
+            echo "with exact Statistics-only variables, Cloudflare credentials and production environment authorization. Automated publication targets only https://statistics.reltroner.com."
           } >> "$GITHUB_STEP_SUMMARY"
