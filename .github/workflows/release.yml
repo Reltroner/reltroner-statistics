@@ -215,6 +215,20 @@ jobs:
             echo "STALE_RELEASE_BLOCKED: main advanced during the release candidate build"
             exit 1
           }
+      - name: Phase C.0 — enforce current Statistics, Studio and Remodeling main identities before upload
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          EXPECTED_SHA: ${{ github.sha }}
+          ALLOW_RECOVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_recovery_build == true }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Historical pinned sources never bypass final production freshness checks.
+          ARGS=(--verify-publish-eligible --site-url "$SITE_URL" --pages-project "$CLOUDFLARE_PAGES_PROJECT" --expected-sha "$EXPECTED_SHA" --build-info dist/build-info.json --manifest artifacts/manifest.json --artifacts-dir artifacts)
+          if [ "${ALLOW_RECOVERY:-false}" = "true" ]; then ARGS+=(--allow-recovery-publish); fi
+          node scripts/check-source-freshness.ts "${ARGS[@]}"
       - name: Deploy static build (Statistics only; Studio is never deployed from here)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

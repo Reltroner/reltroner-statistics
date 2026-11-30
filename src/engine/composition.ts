@@ -99,6 +99,15 @@ function ancestryRows(rec: Rec, population: number, label: string): ShareRow[] {
   return shares(rec.ancestry_primary_pct, ANCESTRIES, label).map((r) => ({ ...r, absolute_billion: derive(r.pct, population) }));
 }
 
+const NON_CANON_STATUS_RE = /(?:^|[^a-z])(provisional|deprecated|superseded|archived|proposed|draft|unratified|scenario|tentative)(?:$|[^a-z])/i;
+
+/** Matches Studio's NCCM Canon C status convention (same rule as src/engine/observations.ts). */
+function isCanonicalSpatialStatus(statusLabel: string | null): boolean {
+  if (statusLabel === null) return true;
+  if (NON_CANON_STATUS_RE.test(statusLabel)) return false;
+  return /^C(\b|_|$)/.test(statusLabel);
+}
+
 export async function buildComposition(production: SourceSnapshot, remodeling: SourceSnapshot | null): Promise<Composition> {
   const prod = await readNccm(production);
   if (!prod) throw new Error(`COMPOSITION_SOURCE_MISSING: ${NCCM_DATASET_PATH} in production`);
@@ -158,16 +167,23 @@ export async function buildComposition(production: SourceSnapshot, remodeling: S
     habitats: ShareRow[];
     geometry: SpatialCountry['geometry'];
     assigned: boolean;
+    canonicalEligible: boolean;
   }
+  const prodVolumetricStatus = prod.doc.spatial_volumetric_canon && typeof prod.doc.spatial_volumetric_canon === 'object' && !Array.isArray(prod.doc.spatial_volumetric_canon)
+    ? text((prod.doc.spatial_volumetric_canon as Rec).status)
+    : null;
+  const prodDatasetSpatialCanonEligible = isCanonicalSpatialStatus(prodVolumetricStatus);
   const parseSpatialSide = (n: NationRecord, side: 'production' | 'remodeling'): ParsedSpatial => {
     const pop = nonNegative(n.rec.population_billion, `${side} ${n.name}.population_billion`);
     const land = optionalNonNegative(n.rec.land_area_million_km2, `${side} ${n.name}.land_area_million_km2`);
     const spatial = n.rec.spatial_3d_canon == null ? null : record(n.rec.spatial_3d_canon, `${side} ${n.name}.spatial_3d_canon`);
     const surfaceShares = spatial?.land_surface_pct == null ? [] : shares(spatial.land_surface_pct, SURFACES, `${side} ${n.name}.land_surface_pct`);
     const habitatShares = spatial?.principal_habitat_pct == null ? [] : shares(spatial.principal_habitat_pct, HABITATS, `${side} ${n.name}.principal_habitat_pct`);
+    const statusLabel = text(spatial?.status);
+    const assigned = surfaceShares.length > 0 || habitatShares.length > 0;
     return {
       nation: n, pop, land,
-      spatialStatusLabel: text(spatial?.status),
+      spatialStatusLabel: statusLabel,
       landAreaStatusLabel: text(n.rec.land_area_status),
       reference: text(spatial?.reference),
       surfaceDenominator: text(spatial?.land_footprint_denominator),
@@ -175,7 +191,8 @@ export async function buildComposition(production: SourceSnapshot, remodeling: S
       habitatDenominator: text(spatial?.habitat_denominator),
       habitats: habitatShares.map((r) => ({ ...r, absolute_billion: derive(r.pct, pop) })),
       geometry: GEOMETRY_FIELDS.map((g) => ({ key: g.key, label: g.label, status: spatial && spatial[g.key] != null ? 'PRESENT_NOT_RENDERED' : 'UNASSIGNED' })),
-      assigned: surfaceShares.length > 0 || habitatShares.length > 0,
+      assigned,
+      canonicalEligible: side === 'production' && assigned && prodDatasetSpatialCanonEligible && isCanonicalSpatialStatus(statusLabel),
     };
   };
   const samePctRows = (a: ReadonlyArray<{ key: string; pct: number }>, b: ReadonlyArray<{ key: string; pct: number }>): boolean =>
@@ -184,7 +201,7 @@ export async function buildComposition(production: SourceSnapshot, remodeling: S
   const draftNations = draft ? nations(draft.doc, 'remodeling') : [];
   const prodSpatialByName = new Map(prodNations.map((n) => [n.name, parseSpatialSide(n, 'production')]));
   const draftSpatialByName = new Map(draftNations.map((n) => [n.name, parseSpatialSide(n, 'remodeling')]));
-  const productionSpatial = [...prodSpatialByName.values()].filter((x) => x.assigned).length;
+  const productionSpatial = [...prodSpatialByName.values()].filter((x) => x.canonicalEligible).length;
 
   const orderedNames: string[] = [];
   for (const n of prodNations) orderedNames.push(n.name);
@@ -193,13 +210,20 @@ export async function buildComposition(production: SourceSnapshot, remodeling: S
   const spatialCountries: SpatialCountry[] = !draft && productionSpatial === 0 ? [] : orderedNames.map((name) => {
     const p = prodSpatialByName.get(name) ?? null;
     const d = draftSpatialByName.get(name) ?? null;
-    if (p?.assigned) {
+    if (p?.canonicalEligible) {
       let remodelingView: SpatialRemodelingComparison = { status: 'RECORD_ABSENT', land_area_million_km2: null, population_billion: null, surface: [], habitats: [] };
       if (d) {
         if (!d.assigned) {
           remodelingView = { status: 'NOT_ASSIGNED', land_area_million_km2: d.land, population_billion: d.pop, surface: [], habitats: [] };
         } else {
-          const same = d.pop === p.pop && d.land === p.land && samePctRows(d.surface, p.surface) && samePctRows(d.habitats, p.habitats);
+          const same = d.pop === p.pop
+            && d.land === p.land
+            && d.reference === p.reference
+            && d.surfaceDenominator === p.surfaceDenominator
+            && d.habitatDenominator === p.habitatDenominator
+            && d.spatialStatusLabel === p.spatialStatusLabel
+            && samePctRows(d.surface, p.surface)
+            && samePctRows(d.habitats, p.habitats);
           remodelingView = { status: same ? 'IDENTICAL' : 'DIFFERENT', land_area_million_km2: d.land, population_billion: d.pop, surface: same ? [] : d.surface, habitats: same ? [] : d.habitats };
         }
       }

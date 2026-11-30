@@ -410,3 +410,36 @@ test('Scenario 10: source removal or supersession leaves zero stale canonical ca
   assert.deepEqual([removedBoth.spatial.status, removedBoth.spatial.production_spatial_records, removedBoth.spatial.coverage.surface_assigned, removedBoth.spatial.coverage.habitat_assigned], ['INSUFFICIENT_DATA', 0, 0, 0]);
   assert.equal(removedBoth.spatial.countries.find((x) => x.name === 'Reltronland')!.source_side, 'none');
 });
+
+test('Phase A.1 narrow review: non-canonical production status labels are never classified as current canon, and metadata changes mark remodeling DIFFERENT', async () => {
+  for (const nonCanon of ['PROVISIONAL', 'DEPRECATED', 'SUPERSEDED', 'ARCHIVED', 'PROPOSED', 'DRAFT', 'C_superseded_2026-10-30']) {
+    const c = await buildPair(
+      makeDoc({ rel: { spatial: { ...REL_SPATIAL, status: nonCanon } } }),
+      null,
+    );
+    assert.equal(CompositionSchema.safeParse(c).success, true, nonCanon);
+    assert.equal(c.spatial.production_spatial_records, 0, `${nonCanon} must not count as canonical production spatial`);
+    assert.equal(c.spatial.status, 'INSUFFICIENT_DATA', `${nonCanon} must not become CANON_OBSERVED`);
+  }
+
+  // Non-canonical production record with remodeling proposal present falls back to remodeling PROPOSED (not CANON_OBSERVED).
+  const fallback = await buildPair(
+    makeDoc({ rel: { spatial: { ...REL_SPATIAL, status: 'PROVISIONAL_DRAFT' } } }),
+    makeDoc({ rel: { spatial: REL_SPATIAL } }),
+  );
+  assert.equal(fallback.spatial.authority, 'REMODELING_MAIN_CREATOR_RATIFIED_NOT_PRODUCTION');
+  assert.equal(fallback.spatial.status, 'PROPOSED');
+  assert.equal(fallback.spatial.countries.find((x) => x.name === 'Reltronland')!.source_side, 'remodeling');
+
+  // Remodeling changes denominator text or reference year while keeping numbers identical -> DIFFERENT (not falsely IDENTICAL).
+  const prodDoc = makeDoc({ rel: { spatial: REL_SPATIAL } });
+  const draftDoc = makeDoc({ rel: { spatial: REL_SPATIAL } });
+  ((draftDoc.countries_14[0] as Record<string, unknown>).spatial_3d_canon as Record<string, unknown>).reference = '1010 BAC';
+  const refChanged = await buildPair(prodDoc, draftDoc);
+  assert.equal(refChanged.spatial.countries.find((x) => x.name === 'Reltronland')!.remodeling?.status, 'DIFFERENT');
+
+  const draftDenom = makeDoc({ rel: { spatial: REL_SPATIAL } });
+  ((draftDenom.countries_14[0] as Record<string, unknown>).spatial_3d_canon as Record<string, unknown>).land_footprint_denominator = 'total maritime + terrestrial area';
+  const denomChanged = await buildPair(prodDoc, draftDenom);
+  assert.equal(denomChanged.spatial.countries.find((x) => x.name === 'Reltronland')!.remodeling?.status, 'DIFFERENT');
+});

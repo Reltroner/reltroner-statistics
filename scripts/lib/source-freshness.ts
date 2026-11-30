@@ -9,12 +9,19 @@
  * Fails closed when the live identity is missing/malformed (unless explicit recovery is requested)
  * or when GitHub API resolution fails or upstream main advances during a build.
  */
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { GitHubClient } from '../../src/adapters/github.ts';
 import { SHA_RE, SOURCE_REPOSITORIES } from '../../src/domain/source.ts';
 import { RULES_VERSION } from '../../src/engine/scope.ts';
+import { STATISTICS_PAGES_PROJECT, assertStatisticsTarget } from '../guard-pages-target.ts';
 import { BUILD_INFO_PATH, BUILD_INFO_SCHEMA, CANONICAL_ORIGINS } from './statistics-deployment-verification.ts';
 
 export const FRESHNESS_SCHEMA = 'reltroner-source-freshness.v1';
+export const MANIFEST_SCHEMA = 'reltroner-statistics-artifacts.v1';
+export const STATISTICS_REPOSITORY = Object.freeze({ owner: 'Reltroner', repo: 'reltroner-statistics' });
+export const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 export const MAX_LIVE_IDENTITY_BYTES = 65_536;
 export const DEFAULT_LIVE_TIMEOUT_MS = 10_000;
 
@@ -474,6 +481,321 @@ export async function verifySourcePairNotStale(opts: VerifyNotStaleOptions): Pro
     current: { production_sha: currentProd, remodeling_sha: currentDraft },
     advanced_sides: [],
     github_error: null,
+  };
+}
+
+export type PublishEligibilityStatus =
+  | 'ELIGIBLE_FOR_PUBLICATION'
+  | 'TARGET_NOT_AUTHORIZED'
+  | 'BUILD_IDENTITY_INVALID'
+  | 'ARTIFACT_IDENTITY_MISMATCH'
+  | 'STALE_STATISTICS_MAIN_BLOCKED'
+  | 'STALE_SOURCE_PAIR_BLOCKED'
+  | 'DUPLICATE_RELEASE_ALREADY_PUBLISHED'
+  | 'LIVE_IDENTITY_UNAVAILABLE'
+  | 'LIVE_IDENTITY_MALFORMED'
+  | 'GITHUB_API_ERROR';
+
+export interface PublishEligibilityResult {
+  schema_version: typeof FRESHNESS_SCHEMA;
+  mode: 'verify_publish_eligible';
+  status: PublishEligibilityStatus;
+  eligible: boolean;
+  already_published: boolean;
+  exit_code: number;
+  reason: string;
+  target: { pages_project: string; site_url: string };
+  candidate: {
+    statistics_commit: string | null;
+    production_sha: string | null;
+    remodeling_sha: string | null;
+    rules_version: string | null;
+    semantic_digest: string | null;
+  };
+  current_main: {
+    statistics_commit: string | null;
+    production_sha: string | null;
+    remodeling_sha: string | null;
+  };
+  live: PublishedIdentity | null;
+  advanced_repos: Array<'statistics' | 'production' | 'remodeling'>;
+  mismatches: string[];
+  checked_manifest_files: number;
+  live_error: string | null;
+  github_error: string | null;
+  race_window_note: string;
+}
+
+export interface VerifyPublishEligibilityOptions {
+  siteUrl: string;
+  pagesProject: string;
+  expectedStatisticsSha: string;
+  buildInfo: unknown;
+  manifest: unknown;
+  artifactsDir?: string | undefined;
+  rulesVersion?: string;
+  allowRecoveryPublish?: boolean;
+  client: Pick<GitHubClient, 'getCommit'>;
+  fetchLiveIdentity: LiveIdentityFetcher;
+}
+
+const RACE_WINDOW_NOTE = 'Final verification proves candidate identity equals current GitHub main across Statistics, Studio and Remodeling immediately prior to Wrangler upload; commits landing during the external Cloudflare Pages upload remain an unavoidable non-atomic window.';
+
+function parseCandidateBuildInfo(value: unknown): { ok: true; identity: PublishedIdentity & { semantic_digest: string } } | { ok: false; error: string } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: 'dist/build-info.json must be a JSON object' };
+  const obj = value as Record<string, unknown>;
+  if (obj.schema_version !== BUILD_INFO_SCHEMA) return { ok: false, error: `Unexpected build-info schema_version: ${String(obj.schema_version)}` };
+  if (typeof obj.statistics_commit !== 'string' || !SHA_RE.test(obj.statistics_commit)) return { ok: false, error: `Invalid build-info statistics_commit: ${String(obj.statistics_commit)}` };
+  if (typeof obj.rules_version !== 'string' || !obj.rules_version.trim()) return { ok: false, error: `Invalid build-info rules_version: ${String(obj.rules_version)}` };
+  if (typeof obj.semantic_digest !== 'string' || !SHA256_HEX_RE.test(obj.semantic_digest)) return { ok: false, error: `Invalid build-info semantic_digest: ${String(obj.semantic_digest)}` };
+  const sources = obj.sources;
+  if (!sources || typeof sources !== 'object' || Array.isArray(sources)) return { ok: false, error: 'Missing build-info sources object' };
+  const srcObj = sources as Record<string, unknown>;
+  if (typeof srcObj.production !== 'string' || !SHA_RE.test(srcObj.production)) return { ok: false, error: `Invalid build-info sources.production: ${String(srcObj.production)}` };
+  if (typeof srcObj.remodeling !== 'string' || !SHA_RE.test(srcObj.remodeling)) return { ok: false, error: `Invalid build-info sources.remodeling: ${String(srcObj.remodeling)}` };
+  return {
+    ok: true,
+    identity: {
+      statistics_commit: obj.statistics_commit,
+      production_sha: srcObj.production,
+      remodeling_sha: srcObj.remodeling,
+      rules_version: obj.rules_version,
+      semantic_digest: obj.semantic_digest,
+    },
+  };
+}
+
+interface ParsedManifest {
+  production_sha: string;
+  remodeling_sha: string;
+  rules_version: string;
+  semantic_digest: string;
+  files: Array<{ path: string; bytes: number; sha256: string }>;
+}
+
+function parseCandidateManifest(value: unknown): { ok: true; manifest: ParsedManifest } | { ok: false; error: string } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: false, error: 'artifacts/manifest.json must be a JSON object' };
+  const obj = value as Record<string, unknown>;
+  if (obj.schema_version !== MANIFEST_SCHEMA) return { ok: false, error: `Unexpected manifest schema_version: ${String(obj.schema_version)}` };
+  if (typeof obj.rules_version !== 'string' || !obj.rules_version.trim()) return { ok: false, error: `Invalid manifest rules_version: ${String(obj.rules_version)}` };
+  if (typeof obj.semantic_digest !== 'string' || !SHA256_HEX_RE.test(obj.semantic_digest)) return { ok: false, error: `Invalid manifest semantic_digest: ${String(obj.semantic_digest)}` };
+  const sources = obj.sources;
+  if (!sources || typeof sources !== 'object' || Array.isArray(sources)) return { ok: false, error: 'Missing manifest sources object' };
+  const srcObj = sources as Record<string, unknown>;
+  const prod = (srcObj.production && typeof srcObj.production === 'object' ? (srcObj.production as Record<string, unknown>).commit_sha : null);
+  const draft = (srcObj.remodeling && typeof srcObj.remodeling === 'object' ? (srcObj.remodeling as Record<string, unknown>).commit_sha : null);
+  if (typeof prod !== 'string' || !SHA_RE.test(prod)) return { ok: false, error: `Invalid manifest sources.production.commit_sha: ${String(prod)}` };
+  if (typeof draft !== 'string' || !SHA_RE.test(draft)) return { ok: false, error: `Invalid manifest sources.remodeling.commit_sha: ${String(draft)}` };
+  const files: Array<{ path: string; bytes: number; sha256: string }> = [];
+  if (Array.isArray(obj.files)) {
+    for (const raw of obj.files) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'Malformed entry in manifest.files' };
+      const f = raw as Record<string, unknown>;
+      if (typeof f.path !== 'string' || !f.path || f.path.includes('..') || path.isAbsolute(f.path)) return { ok: false, error: `Unsafe path in manifest.files: ${String(f.path)}` };
+      if (typeof f.bytes !== 'number' || !Number.isInteger(f.bytes) || f.bytes < 0) return { ok: false, error: `Invalid byte length for ${f.path}` };
+      if (typeof f.sha256 !== 'string' || !SHA256_HEX_RE.test(f.sha256)) return { ok: false, error: `Invalid sha256 for ${f.path}` };
+      files.push({ path: f.path, bytes: f.bytes, sha256: f.sha256 });
+    }
+  }
+  return { ok: true, manifest: { production_sha: prod, remodeling_sha: draft, rules_version: obj.rules_version, semantic_digest: obj.semantic_digest, files } };
+}
+
+/**
+ * RS-AUTO-INTEGRITY-009 Phase C.0 — final fail-closed publication eligibility gate.
+ *
+ * Runs inside the serialized `statistics-production` lock, after artifact download, environment
+ * approval and Cloudflare target isolation, immediately before Wrangler deployment.
+ * Never allows historical pinned sources to bypass current upstream main checks.
+ */
+export async function verifyPublishEligibility(opts: VerifyPublishEligibilityOptions): Promise<PublishEligibilityResult> {
+  const expectedRules = opts.rulesVersion ?? RULES_VERSION;
+  const base: Omit<PublishEligibilityResult, 'status' | 'eligible' | 'exit_code' | 'reason'> = {
+    schema_version: FRESHNESS_SCHEMA,
+    mode: 'verify_publish_eligible',
+    already_published: false,
+    target: { pages_project: opts.pagesProject, site_url: opts.siteUrl },
+    candidate: { statistics_commit: null, production_sha: null, remodeling_sha: null, rules_version: null, semantic_digest: null },
+    current_main: { statistics_commit: null, production_sha: null, remodeling_sha: null },
+    live: null,
+    advanced_repos: [],
+    mismatches: [],
+    checked_manifest_files: 0,
+    live_error: null,
+    github_error: null,
+    race_window_note: RACE_WINDOW_NOTE,
+  };
+
+  // 1. Target isolation check (never weakens guard-pages-target.ts; enforces exact project and canonical origin).
+  let siteOrigin: string;
+  try {
+    assertStatisticsTarget(opts.pagesProject, opts.siteUrl);
+    siteOrigin = parseSiteOrigin(opts.siteUrl);
+    if (opts.pagesProject !== STATISTICS_PAGES_PROJECT) throw new Error(`Unauthorized Pages project: ${opts.pagesProject}`);
+  } catch (err) {
+    return { ...base, status: 'TARGET_NOT_AUTHORIZED', eligible: false, exit_code: 1, reason: err instanceof Error ? err.message : String(err) };
+  }
+
+  // 2. Validate expected SHA and downloaded dist/build-info.json.
+  if (!SHA_RE.test(opts.expectedStatisticsSha)) {
+    return { ...base, status: 'BUILD_IDENTITY_INVALID', eligible: false, exit_code: 1, reason: `expectedStatisticsSha must be 40 lowercase hex characters, got "${opts.expectedStatisticsSha}"` };
+  }
+  const parsedBuild = parseCandidateBuildInfo(opts.buildInfo);
+  if (!parsedBuild.ok) {
+    return { ...base, status: 'BUILD_IDENTITY_INVALID', eligible: false, exit_code: 1, reason: parsedBuild.error };
+  }
+  const cand = parsedBuild.identity;
+  base.candidate = {
+    statistics_commit: cand.statistics_commit,
+    production_sha: cand.production_sha,
+    remodeling_sha: cand.remodeling_sha,
+    rules_version: cand.rules_version,
+    semantic_digest: cand.semantic_digest,
+  };
+  if (cand.statistics_commit !== opts.expectedStatisticsSha) {
+    return {
+      ...base,
+      status: 'BUILD_IDENTITY_INVALID',
+      eligible: false,
+      exit_code: 1,
+      mismatches: ['expected_statistics_sha'],
+      reason: `Downloaded dist/build-info.json statistics_commit (${cand.statistics_commit}) does not match expected commit (${opts.expectedStatisticsSha}).`,
+    };
+  }
+
+  // 3. Validate downloaded artifacts/manifest.json parity with dist/build-info.json and optional on-disk checksums.
+  const parsedManifest = parseCandidateManifest(opts.manifest);
+  if (!parsedManifest.ok) {
+    return { ...base, status: 'ARTIFACT_IDENTITY_MISMATCH', eligible: false, exit_code: 1, mismatches: ['manifest_schema'], reason: parsedManifest.error };
+  }
+  const m = parsedManifest.manifest;
+  const mismatches: string[] = [];
+  if (m.production_sha !== cand.production_sha) mismatches.push('production_sha');
+  if (m.remodeling_sha !== cand.remodeling_sha) mismatches.push('remodeling_sha');
+  if (m.rules_version !== cand.rules_version || m.rules_version !== expectedRules) mismatches.push('rules_version');
+  if (m.semantic_digest !== cand.semantic_digest) mismatches.push('semantic_digest');
+  if (opts.artifactsDir) {
+    if (m.files.length === 0) mismatches.push('manifest_files_empty');
+    for (const entry of m.files) {
+      const fullPath = path.resolve(opts.artifactsDir, entry.path);
+      const rootDir = path.resolve(opts.artifactsDir);
+      if (!fullPath.startsWith(`${rootDir}${path.sep}`)) {
+        mismatches.push(`file_path_escape:${entry.path}`);
+        continue;
+      }
+      if (!fs.existsSync(fullPath)) {
+        mismatches.push(`file_missing:${entry.path}`);
+        continue;
+      }
+      const bytes = fs.readFileSync(fullPath);
+      const actualSha = createHash('sha256').update(bytes).digest('hex');
+      if (bytes.byteLength !== entry.bytes || actualSha !== entry.sha256) {
+        mismatches.push(`file_checksum:${entry.path}`);
+      } else {
+        base.checked_manifest_files++;
+      }
+    }
+  }
+  if (mismatches.length > 0) {
+    return {
+      ...base,
+      status: 'ARTIFACT_IDENTITY_MISMATCH',
+      eligible: false,
+      exit_code: 1,
+      mismatches,
+      reason: `Downloaded candidate manifest and build identity disagree (${mismatches.join(', ')}).`,
+    };
+  }
+
+  // 4. Resolve current GitHub main heads for ALL THREE repositories right before upload (no historical bypass).
+  let currentStats: string;
+  let currentProd: string;
+  let currentDraft: string;
+  try {
+    const [sCommit, pCommit, dCommit] = await Promise.all([
+      opts.client.getCommit(STATISTICS_REPOSITORY.owner, STATISTICS_REPOSITORY.repo, 'main'),
+      opts.client.getCommit(SOURCE_REPOSITORIES.production.owner, SOURCE_REPOSITORIES.production.repo, 'main'),
+      opts.client.getCommit(SOURCE_REPOSITORIES.remodeling.owner, SOURCE_REPOSITORIES.remodeling.repo, 'main'),
+    ]);
+    for (const [label, sha] of [['statistics', sCommit.sha], ['production', pCommit.sha], ['remodeling', dCommit.sha]] as const) {
+      if (!SHA_RE.test(sha)) throw new Error(`GitHub returned invalid ${label} main SHA: ${sha}`);
+    }
+    currentStats = sCommit.sha;
+    currentProd = pCommit.sha;
+    currentDraft = dCommit.sha;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      ...base,
+      status: 'GITHUB_API_ERROR',
+      eligible: false,
+      exit_code: 1,
+      github_error: message,
+      reason: `Failed to verify current GitHub main across Statistics, Studio and Remodeling before deployment: ${message}`,
+    };
+  }
+  base.current_main = { statistics_commit: currentStats, production_sha: currentProd, remodeling_sha: currentDraft };
+
+  const advanced: Array<'statistics' | 'production' | 'remodeling'> = [];
+  if (currentStats !== cand.statistics_commit) advanced.push('statistics');
+  if (currentProd !== cand.production_sha) advanced.push('production');
+  if (currentDraft !== cand.remodeling_sha) advanced.push('remodeling');
+  base.advanced_repos = advanced;
+
+  if (advanced.includes('statistics')) {
+    return {
+      ...base,
+      status: 'STALE_STATISTICS_MAIN_BLOCKED',
+      eligible: false,
+      exit_code: 1,
+      reason: `STALE_STATISTICS_MAIN_BLOCKED: Reltroner/reltroner-statistics@main (${currentStats.slice(0, 12)}) differs from candidate (${cand.statistics_commit.slice(0, 12)}).`,
+    };
+  }
+  if (advanced.length > 0) {
+    return {
+      ...base,
+      status: 'STALE_SOURCE_PAIR_BLOCKED',
+      eligible: false,
+      exit_code: 1,
+      reason: `STALE_SOURCE_PAIR_BLOCKED: candidate source identities do not equal current upstream main on: ${advanced.join(', ')}. Historical pinned sources are not eligible for production publication.`,
+    };
+  }
+
+  // 5. Re-read live published identity under the production lock to prevent duplicate publication.
+  const liveRead = await opts.fetchLiveIdentity(siteOrigin);
+  if (!liveRead.ok) {
+    base.live_error = liveRead.error;
+    if (!opts.allowRecoveryPublish) {
+      return {
+        ...base,
+        status: liveRead.kind,
+        eligible: false,
+        exit_code: 1,
+        reason: `Fail-closed: live site identity unavailable or malformed before publication (${liveRead.kind}): ${liveRead.error}. Explicit manual recovery is required to proceed without live identity.`,
+      };
+    }
+  } else {
+    base.live = liveRead.identity;
+    const changed = compareIdentity(liveRead.identity, cand);
+    if (changed.length === 0 && liveRead.identity.semantic_digest === cand.semantic_digest) {
+      return {
+        ...base,
+        status: 'DUPLICATE_RELEASE_ALREADY_PUBLISHED',
+        eligible: false,
+        already_published: true,
+        exit_code: 1,
+        reason: `DUPLICATE_RELEASE_ALREADY_PUBLISHED: ${siteOrigin} already serves this exact 4-tuple identity and semantic digest (${cand.statistics_commit.slice(0, 12)} / ${cand.production_sha.slice(0, 12)} / ${cand.remodeling_sha.slice(0, 12)} / ${cand.rules_version}).`,
+      };
+    }
+  }
+
+  return {
+    ...base,
+    status: 'ELIGIBLE_FOR_PUBLICATION',
+    eligible: true,
+    exit_code: 0,
+    reason: base.live_error
+      ? `ELIGIBLE_FOR_PUBLICATION (explicit manual recovery): candidate matches current Statistics, Studio and Remodeling main; live identity check bypassed by explicit recovery (${base.live_error}).`
+      : 'ELIGIBLE_FOR_PUBLICATION: candidate manifest, build-info and all three current GitHub main heads agree and differ from live production.',
   };
 }
 

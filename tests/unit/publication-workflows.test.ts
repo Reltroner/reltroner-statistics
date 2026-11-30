@@ -172,3 +172,30 @@ test('RS-AUTO-INTEGRITY-009 Phase B: release.yml checks 4-tuple freshness once, 
   assert.ok(releasePublish.if?.includes("github.event_name == 'workflow_dispatch'"));
   assert.ok(releasePublish.if?.includes('inputs.publish_statistics == true'));
 });
+
+test('RS-AUTO-INTEGRITY-009 Phase C.0: both production publication paths run final publish eligibility immediately before Wrangler with no historical bypass', () => {
+  for (const [label, job] of PUBLISH) {
+    const download = index(job, `${label} artifact download`, (s) => (s.uses ?? '').startsWith('actions/download-artifact@'));
+    const guard = index(job, `${label} guard`, runs('node scripts/guard-pages-target.ts'));
+    const stale = index(job, `${label} stale check`, (s) => /git fetch --depth=1 origin main/.test(s.run ?? '') && /STALE_(DEPLOY|RELEASE)_BLOCKED/.test(s.run ?? ''));
+    const eligibility = index(job, `${label} final publish eligibility`, runs('--verify-publish-eligible'));
+    const deploy = index(job, `${label} deploy`, runs('pages deploy dist'));
+    assert.ok(download < eligibility && guard < eligibility && stale < eligibility, `${label}: eligibility must run after download, guard and stale-main check`);
+    assert.equal(eligibility, deploy - 1, `${label}: final eligibility check must run immediately before Wrangler upload`);
+
+    const step = job.steps[eligibility]!;
+    assert.equal(step.shell, 'bash', `${label}: bash shell for fail-closed eligibility step`);
+    assert.equal(step.env?.GITHUB_TOKEN, '${{ secrets.GITHUB_TOKEN }}', label);
+    assert.equal(step.env?.CLOUDFLARE_PAGES_PROJECT, '${{ vars.CLOUDFLARE_PAGES_PROJECT }}', label);
+    assert.equal(step.env?.SITE_URL, '${{ vars.SITE_URL }}', label);
+    assert.equal(step.env?.EXPECTED_SHA, '${{ github.sha }}', label);
+    assert.ok(!(step.run ?? '').includes('${{'), `${label}: no inline expression interpolation in eligibility command`);
+    for (const flag of ['--verify-publish-eligible', '--site-url "$SITE_URL"', '--pages-project "$CLOUDFLARE_PAGES_PROJECT"', '--expected-sha "$EXPECTED_SHA"', '--build-info dist/build-info.json', '--manifest artifacts/manifest.json', '--artifacts-dir artifacts']) {
+      assert.ok((step.run ?? '').includes(flag), `${label}: missing flag ${flag}`);
+    }
+    assert.doesNotMatch(step.run ?? '', /--production-pinned|--remodeling-pinned/, `${label}: historical pin flags must never bypass production eligibility`);
+  }
+  // ci.yml push publication never passes --allow-recovery-publish.
+  const ciElig = ciPublish.steps.find(runs('--verify-publish-eligible'))!;
+  assert.doesNotMatch(ciElig.run ?? '', /--allow-recovery-publish/);
+});
