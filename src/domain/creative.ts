@@ -151,6 +151,17 @@ export const NARRATIVE_FINDING_CLASSIFICATIONS = Object.freeze([
 ] as const);
 export type NarrativeFindingClassification = (typeof NARRATIVE_FINDING_CLASSIFICATIONS)[number];
 
+export type NarrativeEvidenceMode = 'CROSS_CLAIM' | 'SINGLE_RECORD_INVARIANT';
+export type PassageVerificationMode = 'EXACT_VALUE' | 'DOCUMENT_REFERENCE';
+
+export interface NarrativeClaimContext {
+  entity_id: string;
+  predicate: string;
+  scope: string;
+  unit: string;
+  temporal_ref: string;
+}
+
 export interface NarrativePassageRef {
   side: 'production' | 'remodeling';
   repository: string;
@@ -160,6 +171,8 @@ export interface NarrativePassageRef {
   line: number | null;
   locator: string;
   quote: string;
+  verification_mode?: PassageVerificationMode;
+  claim_context?: NarrativeClaimContext;
 }
 
 export interface NarrativeAuditFinding {
@@ -174,6 +187,7 @@ export interface NarrativeAuditFinding {
   storytelling_context: string;
   review_guidance: string;
   is_defect: boolean;
+  evidence_mode?: NarrativeEvidenceMode;
   synthetic?: boolean;
 }
 
