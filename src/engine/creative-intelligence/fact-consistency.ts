@@ -517,7 +517,7 @@ function canonicalClaimToken(f: ComparableFact): string {
   let valToken: string;
   if (f.value.type === 'integer_bac') valToken = `${f.value.value}BAC`;
   else if (f.value.type === 'bac_interval') valToken = `${f.value.start_bac}-${f.value.end_bac}BAC`;
-  else if (f.value.type === 'temporal') valToken = `${f.value.temporal.calendar}:${f.value.temporal.precision}:${f.value.temporal.start_axis ?? 'null'}..${f.value.temporal.end_axis ?? 'null'}`;
+  else if (f.value.type === 'temporal') valToken = `${f.value.temporal.calendar}:${f.value.temporal.precision}:${f.value.temporal.start_axis ?? 'null'}..${f.value.temporal.end_axis ?? 'null'}${typeof f.value.temporal.subyear_day_of_year === 'number' ? `:d${f.value.temporal.subyear_day_of_year}` : ''}`;
   else if (f.value.type === 'temporal_ordering') valToken = `${f.value.earlier_entity_id}${f.value.strict ? '<' : '<='}${f.value.later_entity_id}`;
   else if (f.value.type === 'number') {
     const norm = normalizeNumeric(f.value.value, f.unit, f.predicate, f.currency);
@@ -1077,7 +1077,11 @@ function extractCountryProfileFacts(
   const failures: FactExtractionIssue[] = [];
   const invariants: ProfileTableInvariantIssue[] = [];
   const path = entity.source_document;
+  const headingStack: Array<{ level: number; status: EpistemicStatus; framing: FactNarrativeFraming }> = [
+    { level: 0, status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' },
+  ];
   let sectionCtx: { status: EpistemicStatus; framing: FactNarrativeFraming } = { status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' };
+  const ctxRank = (s: EpistemicStatus) => (s === 'ARCHIVED' ? 3 : s === 'PROPOSED' ? 2 : s === 'SCENARIO' || s === 'MODEL_ESTIMATE' ? 1 : 0);
   let inNccmBlock = false;
   let nccmBlockHeaderLine: number | null = null;
   let nccmBlockHeaderQuote = '';
@@ -1278,9 +1282,23 @@ function extractCountryProfileFacts(
       continue;
     }
 
-    if (/^#{1,6}\s+/.test(raw)) {
+    const headingMatch = /^(#{1,6})\s+/.exec(raw);
+    if (headingMatch) {
       flushCompositionTable();
-      sectionCtx = classifyHeadingContext(plainText(raw));
+      const level = headingMatch[1]!.length;
+      while (headingStack.length > 1 && headingStack[headingStack.length - 1]!.level >= level) {
+        headingStack.pop();
+      }
+      const parent = headingStack[headingStack.length - 1]!;
+      const local = classifyHeadingContext(plainText(raw));
+      const merged: { status: EpistemicStatus; framing: FactNarrativeFraming } = {
+        status: ctxRank(local.status) > ctxRank(parent.status) ? local.status : parent.status,
+        framing: parent.framing !== 'AUTHORITATIVE'
+          ? (local.framing === 'HISTORICAL_SUPERSEDED' ? 'HISTORICAL_SUPERSEDED' : parent.framing)
+          : local.framing,
+      };
+      headingStack.push({ level, ...merged });
+      sectionCtx = merged;
       if (!inNccmBlock && /NCCM V6\.5.*Ratified Year 0 National Data/i.test(plainText(raw))) {
         nccmBlockHeaderLine = lineNo;
         nccmBlockHeaderQuote = plainText(raw);
@@ -1711,7 +1729,11 @@ function extractTimelineDocumentFacts(
   const facts: ComparableFact[] = [];
   const invertedHeadings: Array<{ line: number; start: number; end: number; quote: string }> = [];
   const countryByName = new Map(stats.entities.filter((e) => e.kind === 'country').map((e) => [e.name, e]));
+  const headingStack: Array<{ level: number; status: EpistemicStatus; framing: FactNarrativeFraming }> = [
+    { level: 0, status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' },
+  ];
   let sectionCtx: { status: EpistemicStatus; framing: FactNarrativeFraming } = { status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' };
+  const ctxRank = (s: EpistemicStatus) => (s === 'ARCHIVED' ? 3 : s === 'PROPOSED' ? 2 : s === 'SCENARIO' || s === 'MODEL_ESTIMATE' ? 1 : 0);
   let inFoundationTable = false;
   const seenFoundationYears = new Map<string, Set<number>>();
 
@@ -1720,9 +1742,24 @@ function extractTimelineDocumentFacts(
     const lineNo = i + 1;
     const text = plainText(raw);
 
-    if (/^#{2,3}\s+/.test(raw)) {
-      sectionCtx = classifyHeadingContext(text);
+    const tlHeading = /^(#{1,6})\s+/.exec(raw);
+    if (tlHeading) {
+      const level = tlHeading[1]!.length;
+      while (headingStack.length > 1 && headingStack[headingStack.length - 1]!.level >= level) {
+        headingStack.pop();
+      }
+      const parent = headingStack[headingStack.length - 1]!;
+      const local = classifyHeadingContext(text);
+      const merged: { status: EpistemicStatus; framing: FactNarrativeFraming } = {
+        status: ctxRank(local.status) > ctxRank(parent.status) ? local.status : parent.status,
+        framing: parent.framing !== 'AUTHORITATIVE'
+          ? (local.framing === 'HISTORICAL_SUPERSEDED' ? 'HISTORICAL_SUPERSEDED' : parent.framing)
+          : local.framing,
+      };
+      headingStack.push({ level, ...merged });
+      sectionCtx = merged;
       inFoundationTable = false;
+      if (level < 2 || level > 3) continue;
 
       // Check BAC interval headings for inverted countdown ordering and related_events parity.
       const spanHeading = /^(\d{1,5})\s*[–-]\s*(\d{1,5})\s*BAC\s*[—–-]\s*(.+)$/.exec(text);
@@ -1814,7 +1851,11 @@ function extractStatisticsTableFacts(
 ): ComparableFact[] {
   const facts: ComparableFact[] = [];
   const countryByName = new Map(stats.entities.filter((e) => e.kind === 'country').map((e) => [e.name, e]));
+  const headingStack: Array<{ level: number; status: EpistemicStatus; framing: FactNarrativeFraming }> = [
+    { level: 0, status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' },
+  ];
   let sectionCtx: { status: EpistemicStatus; framing: FactNarrativeFraming } = { status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' };
+  const ctxRank = (s: EpistemicStatus) => (s === 'ARCHIVED' ? 3 : s === 'PROPOSED' ? 2 : s === 'SCENARIO' || s === 'MODEL_ESTIMATE' ? 1 : 0);
   let inSdiTable = false;
 
   for (let i = 0; i < lines.length; i++) {
@@ -1822,8 +1863,22 @@ function extractStatisticsTableFacts(
     const lineNo = i + 1;
     const text = plainText(raw);
 
-    if (/^#{1,6}\s+/.test(raw)) {
-      sectionCtx = classifyHeadingContext(text);
+    const sdiHeading = /^(#{1,6})\s+/.exec(raw);
+    if (sdiHeading) {
+      const level = sdiHeading[1]!.length;
+      while (headingStack.length > 1 && headingStack[headingStack.length - 1]!.level >= level) {
+        headingStack.pop();
+      }
+      const parent = headingStack[headingStack.length - 1]!;
+      const local = classifyHeadingContext(text);
+      const merged: { status: EpistemicStatus; framing: FactNarrativeFraming } = {
+        status: ctxRank(local.status) > ctxRank(parent.status) ? local.status : parent.status,
+        framing: parent.framing !== 'AUTHORITATIVE'
+          ? (local.framing === 'HISTORICAL_SUPERSEDED' ? 'HISTORICAL_SUPERSEDED' : parent.framing)
+          : local.framing,
+      };
+      headingStack.push({ level, ...merged });
+      sectionCtx = merged;
       inSdiTable = false;
       continue;
     }

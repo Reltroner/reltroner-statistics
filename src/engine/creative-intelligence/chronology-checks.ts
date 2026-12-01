@@ -25,9 +25,11 @@ import { parseFrontmatter } from '../markdown.ts';
 import { slug } from '../observations.ts';
 import type { ComparableFact, FactNarrativeFraming } from './fact-consistency.ts';
 import {
+  authoritativeHardBounds,
   checkTemporalOverlap,
+  compareNormalizedTemporalValues,
   detectStrictTemporalCycles,
-  formatAxisYear,
+  evaluateStrictPrecedence,
   formatTemporalValue,
   normalizeCalendar,
   parseBacAcExpression,
@@ -93,14 +95,59 @@ function classifyHeadingCtx(heading: string): { status: EpistemicStatus; framing
   return { status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' };
 }
 
+function statusRank(s: EpistemicStatus): number {
+  if (s === 'ARCHIVED') return 3;
+  if (s === 'PROPOSED') return 2;
+  if (s === 'SCENARIO' || s === 'MODEL_ESTIMATE') return 1;
+  return 0;
+}
+
+function mergeSectionCtx(
+  parent: { status: EpistemicStatus; framing: FactNarrativeFraming },
+  local: { status: EpistemicStatus; framing: FactNarrativeFraming },
+): { status: EpistemicStatus; framing: FactNarrativeFraming } {
+  // Non-authoritative parent status/framing is strictly inherited downward across nested headings
+  // and can never be silently promoted back to CANON_OBSERVED / AUTHORITATIVE by an ordinary subheading.
+  const status = statusRank(local.status) > statusRank(parent.status) ? local.status : parent.status;
+  const framing = parent.framing !== 'AUTHORITATIVE'
+    ? (local.framing === 'HISTORICAL_SUPERSEDED' ? 'HISTORICAL_SUPERSEDED' : parent.framing)
+    : local.framing;
+  return { status, framing };
+}
+
+function classifyDocumentBaseCtx(
+  meta: Record<string, unknown>,
+  isRemod: boolean,
+): { status: EpistemicStatus; framing: FactNarrativeFraming } {
+  if (isRemod) return { status: 'PROPOSED', framing: 'AUTHORITATIVE' };
+  const statusText = [meta.canonStatus, meta.status, meta.canon_status]
+    .filter((v): v is string => typeof v === 'string')
+    .join(' ');
+  if (
+    meta.archived === true
+    || meta.superseded === true
+    || /\b(?:archived|superseded|retired|deprecated|historical\s+snapshot)\b/i.test(statusText)
+  ) {
+    return { status: 'ARCHIVED', framing: 'HISTORICAL_SUPERSEDED' };
+  }
+  if (
+    meta.published === false
+    || /\b(?:proposed|not\s+ratified|unratified|draft|provisional)\b/i.test(statusText)
+  ) {
+    return { status: 'PROPOSED', framing: 'AUTHORITATIVE' };
+  }
+  return { status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' };
+}
+
 function lineFraming(line: string, current: { status: EpistemicStatus; framing: FactNarrativeFraming }): { status: EpistemicStatus; framing: FactNarrativeFraming } {
   const low = line.toLowerCase();
   if (/\b(?:superseded|archived|former vintage|retired)\b/.test(low)) return { status: 'ARCHIVED', framing: 'HISTORICAL_SUPERSEDED' };
-  if (/\b(?:deliberately mysterious|intentionally ambiguous|not fully established|open canon)\b/.test(low)) return { status: current.status, framing: 'INTENTIONAL_AMBIGUITY' };
-  if (/\b(?:unreliable narrator|in-world perspective|propaganda|disputed rumor)\b/.test(low)) return { status: current.status, framing: 'UNRELIABLE_NARRATION' };
-  if (/\b(?:remodeling proposal|provisional candidate|unratified proposal)\b/.test(low)) return { status: 'PROPOSED', framing: current.framing };
-  if (/\b(?:conditional scenario|hypothetical scenario|simulation v\d+)\b/.test(low)) return { status: 'SCENARIO', framing: current.framing };
-  return current;
+  let local: { status: EpistemicStatus; framing: FactNarrativeFraming } = { status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' };
+  if (/\b(?:deliberately mysterious|intentionally ambiguous|not fully established|open canon)\b/.test(low)) local = { status: local.status, framing: 'INTENTIONAL_AMBIGUITY' };
+  else if (/\b(?:unreliable narrator|in-world perspective|propaganda|disputed rumor)\b/.test(low)) local = { status: local.status, framing: 'UNRELIABLE_NARRATION' };
+  else if (/\b(?:remodeling proposal|provisional candidate|unratified proposal)\b/.test(low)) local = { status: 'PROPOSED', framing: local.framing };
+  else if (/\b(?:conditional scenario|hypothetical scenario|simulation v\d+)\b/.test(low)) local = { status: 'SCENARIO', framing: local.framing };
+  return mergeSectionCtx(current, local);
 }
 
 function isChronologyDocPath(p: string): boolean {
@@ -166,14 +213,15 @@ export async function extractChronologyFacts(
     const rawText = lines.join('\n');
     const fm = parseFrontmatter(rawText);
     const meta = fm.ok && fm.value ? fm.value : {};
-    const docUnpublishedProposal = meta.published === false
-      || (typeof meta.canonStatus === 'string' && /\b(?:proposed|not ratified|draft|provisional)\b/i.test(meta.canonStatus));
-    const docDefaultStatus: EpistemicStatus = isRemod ? 'PROPOSED' : docUnpublishedProposal ? 'PROPOSED' : 'CANON_OBSERVED';
+    const docBaseCtx = classifyDocumentBaseCtx(meta, isRemod);
     const docEntity = canonicalEntityForDoc(docPath);
 
+    const headingStack: Array<{ level: number; status: EpistemicStatus; framing: FactNarrativeFraming }> = [
+      { level: 0, status: docBaseCtx.status, framing: docBaseCtx.framing },
+    ];
     let sectionCtx: { status: EpistemicStatus; framing: FactNarrativeFraming } = {
-      status: docDefaultStatus,
-      framing: 'AUTHORITATIVE',
+      status: docBaseCtx.status,
+      framing: docBaseCtx.framing,
     };
     let inEpochTable = false;
     let inFrontmatter = false;
@@ -280,13 +328,18 @@ export async function extractChronologyFacts(
       const text = plainText(raw);
       if (!text) continue;
 
-      // Track section context on headings
-      if (/^#{1,6}\s+/.test(raw)) {
-        const hCtx = classifyHeadingCtx(text);
-        sectionCtx = {
-          status: docUnpublishedProposal && hCtx.status === 'CANON_OBSERVED' ? 'PROPOSED' : hCtx.status,
-          framing: hCtx.framing,
-        };
+      // Track nested section context via heading-depth stack (strict inheritance of non-authoritative framing/status)
+      const headingMatch = /^(#{1,6})\s+/.exec(raw);
+      if (headingMatch) {
+        const level = headingMatch[1]!.length;
+        while (headingStack.length > 1 && headingStack[headingStack.length - 1]!.level >= level) {
+          headingStack.pop();
+        }
+        const parentCtx = headingStack[headingStack.length - 1]!;
+        const localCtx = classifyHeadingCtx(text);
+        const merged = mergeSectionCtx(parentCtx, localCtx);
+        headingStack.push({ level, status: merged.status, framing: merged.framing });
+        sectionCtx = merged;
         inEpochTable = false;
 
         // 1. Timeline / event / org headings with explicit BAC/AC or approximate date prefixes:
@@ -525,12 +578,17 @@ export async function extractChronologyFacts(
       if (treatyEffective) {
         const parsed = parseBacAcExpression(treatyEffective[1]!);
         if (parsed) {
+          const scope = /\bnon-retroactive\b|\bcannot\s+take\s+effect\s+(?:prior\s+to|before)\s+signing\b/i.test(text)
+            ? 'treaty_effective_non_retroactive'
+            : /\bretroactive(?:ly)?\b/i.test(text)
+              ? 'treaty_effective_retroactive'
+              : 'treaty_effective';
           pushTemporal({
             entity_id: docEntity.id,
             entity_label: docEntity.label,
             predicate: 'treaty_effective_date',
             temporal: parsed,
-            scope: 'treaty_effective',
+            scope,
             temporal_ref: 'TREATY_MILESTONE',
             line: lineNo,
             quote: text,
@@ -944,24 +1002,78 @@ function resolveAffected(
   return [...out].sort(codeUnitCompare);
 }
 
+interface TemporalEntry {
+  fact: ComparableFact;
+  temporal: NormalizedTemporalValue;
+}
+
+interface ResolvedAnchorGroup {
+  entries: TemporalEntry[];
+  conflicting: boolean;
+  /** Canonical deterministic entry when non-conflicting (first in sorted order). */
+  canonical: TemporalEntry;
+}
+
+function entrySortKey(e: TemporalEntry): string {
+  return `${e.fact.source_side}|${e.fact.path}|${e.fact.locator}|${e.fact.predicate}|${e.fact.scope}|${formatTemporalValue(e.temporal)}|${e.fact.quote}`;
+}
+
+function dedupePassages(passages: readonly NarrativePassageRef[]): NarrativePassageRef[] {
+  const seen = new Set<string>();
+  const out: NarrativePassageRef[] = [];
+  for (const p of passages) {
+    const k = `${p.side}|${p.path}|${p.line ?? ''}|${p.locator}|${p.quote}`;
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+function resolveAnchorGroup(rawEntries: readonly TemporalEntry[]): ResolvedAnchorGroup | null {
+  if (rawEntries.length === 0) return null;
+  const entries = [...rawEntries].sort((a, b) => codeUnitCompare(entrySortKey(a), entrySortKey(b)));
+  let conflicting = false;
+  for (let i = 0; i < entries.length && !conflicting; i++) {
+    for (let j = i + 1; j < entries.length; j++) {
+      const cmp = compareNormalizedTemporalValues(entries[i]!.temporal, entries[j]!.temporal);
+      if (cmp.kind === 'EXACT_CONFLICT' || cmp.kind === 'DISJOINT_BOUNDS') {
+        conflicting = true;
+        break;
+      }
+    }
+  }
+  return { entries, conflicting, canonical: entries[0]! };
+}
+
 /**
  * Relational chronological integrity checks operating over already-extracted `ComparableFact` records:
- *  A. Inverted intervals (BAC countdown, AC count-up, cross-era spans) — `SINGLE_RECORD_INVARIANT`.
- *  B. Treaty sequence conflicts (ratification or effective date strictly before signing date).
- *  C. Explicit `temporal_prerequisite` before/after constraint violations.
- *  D. Strict temporal ordering cycles (evaluated ONLY over strict-before constraints).
- *  E. Institutional actions before establishment (respecting predecessor lineage) and after verified
- *     dissolution (distinguishing verified no-successor dissolution from insufficient continuity evidence).
+ *  A. Inverted directional intervals (BAC countdown, AC count-up, cross-era spans) — `SINGLE_RECORD_INVARIANT`.
+ *  B. Treaty sequence checks (ratification before signing; retroactive treaty effect permitted unless a
+ *     source-backed non-retroactivity rule applies).
+ *  C. Explicit `temporal_prerequisite` before/after constraint checks (order-independent under conflicting
+ *     anchors, respecting same-year sub-year uncertainty vs Asthorteran astronomical calendar order).
+ *  D. Strict temporal ordering cycles (arbitrary length via Tarjan SCC, strictly over strict-before edges).
+ *  E. Institutional existence boundaries (approximate establishment/dissolution overlap safe, conflicting
+ *     anchors handled order-independently, predecessor/successor continuity respected).
  */
 export function runChronologicalIntegrityChecks(input: {
   facts: readonly ComparableFact[];
   entities: readonly NarrativeEntity[];
   stats: StatisticsDataset;
 }): Array<Omit<NarrativeAuditFinding, 'id'> & { key: string }> {
-  const { facts, entities, stats } = input;
+  const { entities, stats } = input;
+  // Sort input facts deterministically upfront so every downstream relational check is 100% input-order-independent.
+  const facts = [...input.facts].sort((a, b) =>
+    codeUnitCompare(
+      `${a.source_side}|${a.entity_id}|${a.predicate}|${a.scope}|${a.path}|${a.locator}|${a.quote}`,
+      `${b.source_side}|${b.entity_id}|${b.predicate}|${b.scope}|${b.path}|${b.locator}|${b.quote}`,
+    ),
+  );
   const findings: Array<Omit<NarrativeAuditFinding, 'id'> & { key: string }> = [];
 
-  // A. Inverted temporal intervals (BAC / AC / cross-era / Earth CE)
+  // A. Inverted directional temporal intervals (BAC / AC / cross-era / Earth CE)
   for (const f of facts) {
     if (!isAuthProd(f)) continue;
     const t = toNormalizedTemporal(f);
@@ -982,70 +1094,136 @@ export function runChronologicalIntegrityChecks(input: {
     });
   }
 
-  // Index authoritative exact BAC_AC anchors per entity for relational checks (B, C, E)
-  const primaryAnchorByEntity = new Map<string, { fact: ComparableFact; temporal: NormalizedTemporalValue }>();
-  const setAnchor = (f: ComparableFact) => {
-    if (!isAuthProd(f)) return;
-    const t = toNormalizedTemporal(f);
-    if (!t || t.calendar !== 'BAC_AC' || t.precision === 'UNKNOWN' || t.start_axis === null || t.end_axis === null) return;
-    if (!primaryAnchorByEntity.has(f.entity_id)) {
-      primaryAnchorByEntity.set(f.entity_id, { fact: f, temporal: t });
-    }
-  };
+  // Group ALL authoritative BAC_AC anchors per entity (eliminating first-match bias completely)
+  const rawAnchorsByEntity = new Map<string, TemporalEntry[]>();
   for (const f of facts) {
+    if (!isAuthProd(f)) continue;
     if (
-      f.predicate === 'sovereign_foundation_year'
-      || f.predicate === 'event_date_bac'
-      || f.predicate === 'event_commencement'
-      || f.predicate === 'event_interval'
-      || f.predicate === 'treaty_signing_date'
-      || f.predicate === 'institution_establishment'
-    ) {
-      setAnchor(f);
-    }
+      f.predicate !== 'sovereign_foundation_year'
+      && f.predicate !== 'event_date_bac'
+      && f.predicate !== 'event_commencement'
+      && f.predicate !== 'event_interval'
+      && f.predicate !== 'treaty_signing_date'
+      && f.predicate !== 'institution_establishment'
+    ) continue;
+    const t = toNormalizedTemporal(f);
+    if (!t || t.calendar !== 'BAC_AC' || t.precision === 'UNKNOWN' || (t.start_axis === null && t.end_axis === null)) continue;
+    const list = rawAnchorsByEntity.get(f.entity_id) ?? [];
+    list.push({ fact: f, temporal: t });
+    rawAnchorsByEntity.set(f.entity_id, list);
+  }
+  const primaryAnchorByEntity = new Map<string, ResolvedAnchorGroup>();
+  for (const [eid, list] of rawAnchorsByEntity) {
+    const grp = resolveAnchorGroup(list);
+    if (grp) primaryAnchorByEntity.set(eid, grp);
   }
 
-  // B. Treaty sequence checks (ratification or effective date strictly BEFORE signing date)
-  const treatyFacts = new Map<string, { signing: ComparableFact[]; ratification: ComparableFact[]; effective: ComparableFact[] }>();
+  // B. Treaty sequence checks (ratification before signing; retroactive effective date allowed unless explicitly non-retroactive)
+  const treatyFacts = new Map<string, { signing: TemporalEntry[]; ratification: TemporalEntry[]; effective: TemporalEntry[] }>();
   for (const f of facts) {
     if (!isAuthProd(f)) continue;
     if (f.predicate !== 'treaty_signing_date' && f.predicate !== 'treaty_ratification_date' && f.predicate !== 'treaty_effective_date') continue;
+    const t = toNormalizedTemporal(f);
+    if (!t || t.calendar !== 'BAC_AC' || t.precision === 'UNKNOWN') continue;
     let bucket = treatyFacts.get(f.entity_id);
     if (!bucket) treatyFacts.set(f.entity_id, (bucket = { signing: [], ratification: [], effective: [] }));
-    if (f.predicate === 'treaty_signing_date') bucket.signing.push(f);
-    else if (f.predicate === 'treaty_ratification_date') bucket.ratification.push(f);
-    else bucket.effective.push(f);
+    if (f.predicate === 'treaty_signing_date') bucket.signing.push({ fact: f, temporal: t });
+    else if (f.predicate === 'treaty_ratification_date') bucket.ratification.push({ fact: f, temporal: t });
+    else bucket.effective.push({ fact: f, temporal: t });
   }
   for (const [entityId, bucket] of treatyFacts) {
-    for (const signFact of bucket.signing) {
-      const signT = toNormalizedTemporal(signFact);
-      if (!signT || signT.calendar !== 'BAC_AC' || signT.start_axis === null) continue;
-      for (const laterFact of [...bucket.ratification, ...bucket.effective]) {
-        const laterT = toNormalizedTemporal(laterFact);
-        if (!laterT || laterT.calendar !== 'BAC_AC' || laterT.end_axis === null) continue;
-        // Ratification or effective date strictly earlier than signing date is a sequence conflict.
-        if (laterT.end_axis < signT.start_axis) {
-          const kindLabel = laterFact.predicate === 'treaty_ratification_date' ? 'ratification' : 'effective';
+    const signGrp = resolveAnchorGroup(bucket.signing);
+    if (!signGrp) continue;
+    for (const laterKind of ['ratification', 'effective'] as const) {
+      const laterGrp = resolveAnchorGroup(bucket[laterKind]);
+      if (!laterGrp) continue;
+
+      if (signGrp.conflicting || laterGrp.conflicting) {
+        // Conflicting treaty dates: never pick one to emit a verified relational contradiction.
+        const anyPrecedes = signGrp.entries.some((s) =>
+          laterGrp.entries.some((l) => checkTemporalOverlap(l.temporal, s.temporal) === 'STRICTLY_BEFORE'),
+        );
+        if (anyPrecedes) {
+          const allPassages = dedupePassages([
+            ...signGrp.entries.map((e) => temporalPassage(e.fact)),
+            ...laterGrp.entries.map((e) => temporalPassage(e.fact)),
+          ]);
           findings.push({
-            key: `treaty-sequence:${entityId}:${laterFact.predicate}:${formatTemporalValue(laterT)}:${formatTemporalValue(signT)}`,
+            key: `treaty-sequence-ambiguous:${entityId}:${laterKind}`,
             category: 'IMPOSSIBLE_EVENT_ORDERING',
-            classification: 'VERIFIED_CONTRADICTION',
-            severity: 'HIGH',
-            title: `Treaty sequence conflict for ${signFact.entity_label}: ${kindLabel} (${formatTemporalValue(laterT)}) precedes signing (${formatTemporalValue(signT)})`,
+            classification: 'POTENTIAL_INCONSISTENCY',
+            severity: 'MEDIUM',
+            title: `Uncertain treaty sequence for ${signGrp.canonical.fact.entity_label}: conflicting authoritative ${laterKind}/signing anchors`,
             affected_entities: resolveAffected([entityId], entities, stats),
-            passages: [temporalPassage(signFact), temporalPassage(laterFact)],
-            conflict_hypothesis: `Treaty ${kindLabel} date (${formatTemporalValue(laterT)}) is chronologically earlier than its signing date (${formatTemporalValue(signT)}) in BAC/AC order.`,
-            storytelling_context: 'A treaty signing date and ratification/effective date may legitimately differ when signing precedes or equals ratification/effect, but ratification/effect cannot precede signing.',
-            review_guidance: `Verify signing vs ${kindLabel} dates for ${signFact.entity_label} across ${signFact.path} and ${laterFact.path}.`,
-            is_defect: true,
-            evidence_mode: 'CROSS_CLAIM',
+            passages: allPassages,
+            conflict_hypothesis: `Multiple conflicting authoritative dates exist for ${signGrp.canonical.fact.entity_label}; dependent ${laterKind}-vs-signing ordering cannot be verified until the primary date conflict is resolved.`,
+            storytelling_context: 'All conflicting anchors are preserved without selecting one arbitrarily.',
+            review_guidance: `Resolve the primary date conflict for ${signGrp.canonical.fact.entity_label} before evaluating treaty sequence ordering.`,
+            is_defect: false,
           });
         }
+        continue;
       }
+
+      const signEntry = signGrp.canonical;
+      const laterEntry = laterGrp.canonical;
+      // Only flag when `later` is strictly BEFORE `signing` under authoritative hard bounds (or same-year astronomical day).
+      if (checkTemporalOverlap(laterEntry.temporal, signEntry.temporal) !== 'STRICTLY_BEFORE') continue;
+
+      const signFact = signEntry.fact;
+      const laterFact = laterEntry.fact;
+      const signT = signEntry.temporal;
+      const laterT = laterEntry.temporal;
+
+      if (laterKind === 'effective') {
+        const isExplicitlyNonRetroactive = laterFact.scope === 'treaty_effective_non_retroactive'
+          || /\bnon-retroactive\b|\bcannot\s+take\s+effect\s+(?:prior\s+to|before)\s+signing\b/i.test(laterFact.quote)
+          || /\bnon-retroactive\b|\bcannot\s+take\s+effect\s+(?:prior\s+to|before)\s+signing\b/i.test(signFact.quote);
+
+        const isExplicitlyRetroactive = !isExplicitlyNonRetroactive && (
+          laterFact.scope === 'treaty_effective_retroactive'
+          || /\bretroactive(?:ly)?\b/i.test(laterFact.quote)
+        );
+        if (isExplicitlyRetroactive) continue;
+
+        if (!isExplicitlyNonRetroactive) {
+          findings.push({
+            key: `treaty-retroactive-review:${entityId}:${formatTemporalValue(laterT)}:${formatTemporalValue(signT)}`,
+            category: 'IMPOSSIBLE_EVENT_ORDERING',
+            classification: 'CREATIVE_REVIEW_CANDIDATE',
+            severity: 'INFORMATIONAL',
+            title: `Treaty effective date precedes signing for ${signFact.entity_label} (${formatTemporalValue(laterT)} vs ${formatTemporalValue(signT)}): possible retroactive applicability`,
+            affected_entities: resolveAffected([entityId], entities, stats),
+            passages: [temporalPassage(signFact), temporalPassage(laterFact)],
+            conflict_hypothesis: `Effective date (${formatTemporalValue(laterT)}) precedes signing date (${formatTemporalValue(signT)}), but no source-backed non-retroactivity rule prohibits retroactive treaty effect.`,
+            storytelling_context: 'Treaties may legitimately carry retroactive effective dates unless governed by an explicit non-retroactivity clause.',
+            review_guidance: `Confirm whether ${signFact.entity_label} takes effect retroactively or add a source-backed applicability clause.`,
+            is_defect: false,
+          });
+          continue;
+        }
+      }
+
+      findings.push({
+        key: `treaty-sequence:${entityId}:${laterFact.predicate}:${formatTemporalValue(laterT)}:${formatTemporalValue(signT)}`,
+        category: 'IMPOSSIBLE_EVENT_ORDERING',
+        classification: 'VERIFIED_CONTRADICTION',
+        severity: 'HIGH',
+        title: `Treaty sequence conflict for ${signFact.entity_label}: ${laterKind} (${formatTemporalValue(laterT)}) precedes signing (${formatTemporalValue(signT)})`,
+        affected_entities: resolveAffected([entityId], entities, stats),
+        passages: [temporalPassage(signFact), temporalPassage(laterFact)],
+        conflict_hypothesis: `Treaty ${laterKind} date (${formatTemporalValue(laterT)}) is chronologically earlier than its signing date (${formatTemporalValue(signT)}) in BAC/AC order${laterKind === 'effective' ? ' despite an explicit non-retroactivity rule' : ''}.`,
+        storytelling_context: laterKind === 'effective'
+          ? 'Source declares non-retroactive treaty applicability; effective date cannot precede signing.'
+          : 'A treaty signing date and ratification date may legitimately differ when signing precedes or equals ratification, but formal ratification cannot precede signing.',
+        review_guidance: `Verify signing vs ${laterKind} dates for ${signFact.entity_label} across ${signFact.path} and ${laterFact.path}.`,
+        is_defect: true,
+        evidence_mode: 'CROSS_CLAIM',
+      });
     }
   }
 
-  // C & D. Verified before/after prerequisite violations AND strict temporal ordering cycle detection
+  // C & D. Verified before/after prerequisite violations AND arbitrary-length strict temporal ordering cycles
   const strictEdges: StrictTemporalEdge[] = [];
   for (const f of facts) {
     if (f.predicate !== 'temporal_prerequisite' || f.value.type !== 'temporal_ordering') continue;
@@ -1070,33 +1248,65 @@ export function runChronologicalIntegrityChecks(input: {
       });
     }
 
-    const earlierAnchor = primaryAnchorByEntity.get(ord.earlier_entity_id);
-    const laterAnchor = primaryAnchorByEntity.get(ord.later_entity_id);
-    if (earlierAnchor && laterAnchor) {
-      const rel = checkTemporalOverlap(earlierAnchor.temporal, laterAnchor.temporal);
-      const violated = ord.strict
-        ? (rel === 'STRICTLY_AFTER' || (earlierAnchor.temporal.precision === 'EXACT' && laterAnchor.temporal.precision === 'EXACT' && earlierAnchor.temporal.start_axis! >= laterAnchor.temporal.end_axis!))
-        : rel === 'STRICTLY_AFTER';
-      if (violated) {
-        const passages: NarrativePassageRef[] = [temporalPassage(earlierAnchor.fact), temporalPassage(laterAnchor.fact)];
-        const prereqPassage = temporalPassage(f);
-        const slotKey = (p: NarrativePassageRef) => `${p.side}|${p.path}|${p.line ?? ''}|${p.locator}|${p.quote}`;
-        if (!passages.some((p) => slotKey(p) === slotKey(prereqPassage))) passages.push(prereqPassage);
+    const earlierGrp = primaryAnchorByEntity.get(ord.earlier_entity_id);
+    const laterGrp = primaryAnchorByEntity.get(ord.later_entity_id);
+    if (!earlierGrp || !laterGrp) continue;
+
+    const evalPair = (e: TemporalEntry, l: TemporalEntry): 'SATISFIED' | 'VIOLATED' | 'UNKNOWN' => (
+      ord.strict
+        ? evaluateStrictPrecedence(e.temporal, l.temporal)
+        : (checkTemporalOverlap(e.temporal, l.temporal) === 'STRICTLY_AFTER' ? 'VIOLATED' : 'SATISFIED')
+    );
+
+    if (earlierGrp.conflicting || laterGrp.conflicting) {
+      // Order-independent handling: never silently pick one conflicting anchor to emit a verified contradiction.
+      const anyViolated = earlierGrp.entries.some((e) => laterGrp.entries.some((l) => evalPair(e, l) === 'VIOLATED'));
+      if (anyViolated) {
+        const passages = dedupePassages([
+          ...earlierGrp.entries.map((e) => temporalPassage(e.fact)),
+          ...laterGrp.entries.map((l) => temporalPassage(l.fact)),
+          temporalPassage(f),
+        ]);
         findings.push({
-          key: `temporal-prereq-violation:${ord.earlier_entity_id}:${ord.later_entity_id}:${formatTemporalValue(earlierAnchor.temporal)}:${formatTemporalValue(laterAnchor.temporal)}`,
+          key: `temporal-prereq-conflicting-anchors:${ord.earlier_entity_id}:${ord.later_entity_id}`,
           category: 'IMPOSSIBLE_EVENT_ORDERING',
-          classification: 'VERIFIED_CONTRADICTION',
-          severity: 'HIGH',
-          title: `Chronological prerequisite violated: ${ord.earlier_label} (${formatTemporalValue(earlierAnchor.temporal)}) must precede ${ord.later_label} (${formatTemporalValue(laterAnchor.temporal)})`,
+          classification: 'POTENTIAL_INCONSISTENCY',
+          severity: 'MEDIUM',
+          title: `Uncertain chronological prerequisite (${ord.earlier_label} before ${ord.later_label}): conflicting authoritative temporal anchors`,
           affected_entities: resolveAffected([ord.earlier_entity_id, ord.later_entity_id], entities, stats),
           passages,
-          conflict_hypothesis: `Authoritative constraint requires ${ord.earlier_label} to precede ${ord.later_label}, but dated records place ${ord.earlier_label} at ${formatTemporalValue(earlierAnchor.temporal)} and ${ord.later_label} at ${formatTemporalValue(laterAnchor.temporal)}.`,
-          storytelling_context: 'Explicit source-backed before/after chronological prerequisite failed under BAC/AC calendar ordering.',
-          review_guidance: `Reconcile the dates or prerequisite ordering of ${ord.earlier_label} and ${ord.later_label}.`,
-          is_defect: true,
-          evidence_mode: 'CROSS_CLAIM',
+          conflict_hypothesis: `Prerequisite requires ${ord.earlier_label} to precede ${ord.later_label}, but at least one entity carries conflicting authoritative dates; dependent ordering remains uncertain until the primary date conflict is resolved.`,
+          storytelling_context: 'Conflicting authoritative anchors are preserved together without first-match selection bias.',
+          review_guidance: `Resolve the conflicting authoritative dates for ${ord.earlier_label} / ${ord.later_label} before adjudicating this prerequisite.`,
+          is_defect: false,
         });
       }
+      continue;
+    }
+
+    const earlierAnchor = earlierGrp.canonical;
+    const laterAnchor = laterGrp.canonical;
+    const verdict = evalPair(earlierAnchor, laterAnchor);
+    if (verdict === 'VIOLATED') {
+      const passages = dedupePassages([
+        temporalPassage(earlierAnchor.fact),
+        temporalPassage(laterAnchor.fact),
+        temporalPassage(f),
+      ]);
+      findings.push({
+        key: `temporal-prereq-violation:${ord.earlier_entity_id}:${ord.later_entity_id}:${formatTemporalValue(earlierAnchor.temporal)}:${formatTemporalValue(laterAnchor.temporal)}`,
+        category: 'IMPOSSIBLE_EVENT_ORDERING',
+        classification: 'VERIFIED_CONTRADICTION',
+        severity: 'HIGH',
+        title: `Chronological prerequisite violated: ${ord.earlier_label} (${formatTemporalValue(earlierAnchor.temporal)}) must precede ${ord.later_label} (${formatTemporalValue(laterAnchor.temporal)})`,
+        affected_entities: resolveAffected([ord.earlier_entity_id, ord.later_entity_id], entities, stats),
+        passages,
+        conflict_hypothesis: `Authoritative constraint requires ${ord.earlier_label} to precede ${ord.later_label}, but dated records place ${ord.earlier_label} at ${formatTemporalValue(earlierAnchor.temporal)} and ${ord.later_label} at ${formatTemporalValue(laterAnchor.temporal)}.`,
+        storytelling_context: 'Explicit source-backed before/after chronological prerequisite failed under BAC/AC calendar ordering.',
+        review_guidance: `Reconcile the dates or prerequisite ordering of ${ord.earlier_label} and ${ord.later_label}.`,
+        is_defect: true,
+        evidence_mode: 'CROSS_CLAIM',
+      });
     }
   }
 
@@ -1128,7 +1338,7 @@ export function runChronologicalIntegrityChecks(input: {
       affected_entities: resolveAffected(cycle.node_ids, entities, stats),
       passages,
       conflict_hypothesis: `Strict before-ordering constraints form an impossible chronological cycle (${chain}) on a linear timeline.`,
-      storytelling_context: 'Evaluated strictly over explicit strict-before temporal constraints; general narrative or causal graphs are not treated as chronological cycles.',
+      storytelling_context: 'Evaluated strictly over explicit strict-before temporal constraints via exact SCC graph cycle detection; general narrative or causal graphs are not treated as chronological cycles.',
       review_guidance: 'Inspect the cited prerequisite constraints and resolve the cyclic ordering.',
       is_defect: true,
       evidence_mode: passages.length >= 2 ? 'CROSS_CLAIM' : 'SINGLE_RECORD_INVARIANT',
@@ -1136,140 +1346,208 @@ export function runChronologicalIntegrityChecks(input: {
   }
 
   // E. Institutional existence boundaries (actions before establishment / after verified dissolution)
-  const instEstablished = new Map<string, { fact: ComparableFact; axis: number; predecessorId?: string }>();
-  const instDissolved = new Map<string, { fact: ComparableFact; axis: number; noSuccessor: boolean; successorId?: string }>();
-  const predecessorBySuccessor = new Map<string, { fact: ComparableFact; axis: number }>();
+  const rawInstEst = new Map<string, TemporalEntry[]>();
+  const rawInstDis = new Map<string, TemporalEntry[]>();
+  const rawPredBySucc = new Map<string, TemporalEntry[]>();
 
   for (const f of facts) {
     if (!isAuthProd(f)) continue;
     const t = toNormalizedTemporal(f);
-    if (!t || t.calendar !== 'BAC_AC' || t.start_axis === null || t.end_axis === null) continue;
+    if (!t || t.calendar !== 'BAC_AC' || t.precision === 'UNKNOWN' || (t.start_axis === null && t.end_axis === null)) continue;
     if (f.predicate === 'institution_establishment') {
-      if (!instEstablished.has(f.entity_id)) {
-        instEstablished.set(f.entity_id, { fact: f, axis: t.start_axis, predecessorId: f.predecessor_entity_id });
-      }
+      const list = rawInstEst.get(f.entity_id) ?? [];
+      list.push({ fact: f, temporal: t });
+      rawInstEst.set(f.entity_id, list);
     } else if (f.predicate === 'predecessor_institutional_formation' && f.successor_entity_id) {
-      if (!predecessorBySuccessor.has(f.successor_entity_id)) {
-        predecessorBySuccessor.set(f.successor_entity_id, { fact: f, axis: t.start_axis });
-      }
+      const list = rawPredBySucc.get(f.successor_entity_id) ?? [];
+      list.push({ fact: f, temporal: t });
+      rawPredBySucc.set(f.successor_entity_id, list);
     } else if (f.predicate === 'institution_dissolution') {
-      if (!instDissolved.has(f.entity_id)) {
-        instDissolved.set(f.entity_id, {
-          fact: f,
-          axis: t.end_axis,
-          noSuccessor: f.scope === 'verified_dissolution_no_successor',
-          successorId: f.successor_entity_id,
-        });
-      }
+      const list = rawInstDis.get(f.entity_id) ?? [];
+      list.push({ fact: f, temporal: t });
+      rawInstDis.set(f.entity_id, list);
     }
   }
+
+  const instEstablished = new Map<string, ResolvedAnchorGroup>();
+  for (const [id, list] of rawInstEst) { const g = resolveAnchorGroup(list); if (g) instEstablished.set(id, g); }
+  const instDissolved = new Map<string, ResolvedAnchorGroup>();
+  for (const [id, list] of rawInstDis) { const g = resolveAnchorGroup(list); if (g) instDissolved.set(id, g); }
+  const predecessorBySuccessor = new Map<string, ResolvedAnchorGroup>();
+  for (const [id, list] of rawPredBySucc) { const g = resolveAnchorGroup(list); if (g) predecessorBySuccessor.set(id, g); }
+
+  const isStrictlyBeforeBound = (act: NormalizedTemporalValue, boundary: NormalizedTemporalValue): boolean => {
+    const ba = authoritativeHardBounds(act);
+    const bb = authoritativeHardBounds(boundary);
+    if (!ba || !bb) return false; // approximate without authoritative hard bounds NEVER triggers verified pre-establishment
+    if (checkTemporalOverlap(act, boundary) === 'STRICTLY_BEFORE') return true;
+    // Exact event span whose start strictly precedes exact establishment year
+    if (act.precision === 'EXACT' && boundary.precision === 'EXACT' && act.start_axis !== null && boundary.start_axis !== null && act.start_axis < boundary.start_axis) {
+      return true;
+    }
+    return false;
+  };
+
+  const isStrictlyAfterBound = (act: NormalizedTemporalValue, boundary: NormalizedTemporalValue): boolean => {
+    const ba = authoritativeHardBounds(act);
+    const bb = authoritativeHardBounds(boundary);
+    if (!ba || !bb) return false;
+    if (checkTemporalOverlap(act, boundary) === 'STRICTLY_AFTER') return true;
+    if (act.precision === 'EXACT' && boundary.precision === 'EXACT' && act.end_axis !== null && boundary.end_axis !== null && act.end_axis > boundary.end_axis) {
+      return true;
+    }
+    return false;
+  };
 
   for (const f of facts) {
     if (!isAuthProd(f)) continue;
     if (f.predicate !== 'event_date_bac' && f.predicate !== 'event_commencement' && f.predicate !== 'event_interval') continue;
     if (!f.entity_id.startsWith('institution:')) continue;
     const t = toNormalizedTemporal(f);
-    if (!t || t.calendar !== 'BAC_AC' || t.start_axis === null || t.end_axis === null) continue;
+    if (!t || t.calendar !== 'BAC_AC' || t.precision === 'UNKNOWN') continue;
 
     // 1. Action strictly before institutional establishment
-    const est = instEstablished.get(f.entity_id);
-    if (est && t.start_axis < est.axis) {
-      const pred = predecessorBySuccessor.get(f.entity_id);
-      const coveredByPredecessor =
-        f.temporal_actor_role === 'PREDECESSOR_INSTITUTION'
-        || (pred !== undefined && t.start_axis >= pred.axis && f.temporal_actor_role !== 'INSTITUTIONAL_ACTION');
-      if (coveredByPredecessor) {
-        findings.push({
-          key: `inst-predecessor-continuity:${f.entity_id}:${formatTemporalValue(t)}:${formatAxisYear(est.axis)}`,
-          category: 'IMPOSSIBLE_EVENT_ORDERING',
-          classification: 'CREATIVE_REVIEW_CANDIDATE',
-          severity: 'INFORMATIONAL',
-          title: `Predecessor institutional continuity for ${f.entity_label}: activity (${formatTemporalValue(t)}) precedes successor establishment (${formatAxisYear(est.axis)})`,
-          affected_entities: resolveAffected([f.entity_id], entities, stats),
-          passages: [temporalPassage(f), temporalPassage(est.fact), ...(pred ? [temporalPassage(pred.fact)] : [])],
-          conflict_hypothesis: `Activity at ${formatTemporalValue(t)} predates ${f.entity_label}'s formal establishment (${formatAxisYear(est.axis)}) but is covered by a documented predecessor institutional lineage${pred ? ` (${pred.fact.entity_label}, ${formatAxisYear(pred.axis)})` : ''}.`,
-          storytelling_context: 'Institutions evolve through predecessors, reorganizations, and successors; predecessor-era activity is compatible with a later successor founding.',
-          review_guidance: 'No contradiction fix required; preserve explicit distinction between predecessor and successor institution names.',
-          is_defect: false,
-        });
-      } else if (f.temporal_actor_role === 'INSTITUTIONAL_ACTION') {
-        findings.push({
-          key: `inst-before-establishment:${f.entity_id}:${formatTemporalValue(t)}:${formatAxisYear(est.axis)}`,
-          category: 'IMPOSSIBLE_EVENT_ORDERING',
-          classification: 'VERIFIED_CONTRADICTION',
-          severity: 'HIGH',
-          title: `Institutional action for ${f.entity_label} (${formatTemporalValue(t)}) precedes its establishment (${formatAxisYear(est.axis)})`,
-          affected_entities: resolveAffected([f.entity_id], entities, stats),
-          passages: [temporalPassage(f), temporalPassage(est.fact)],
-          conflict_hypothesis: `${f.entity_label} is credited with an established institutional action at ${formatTemporalValue(t)}, prior to its documented establishment in ${formatAxisYear(est.axis)} with no applicable predecessor covering this act.`,
-          storytelling_context: 'An institution cannot act in its own established institutional capacity before it exists unless attributed to a documented predecessor.',
-          review_guidance: `Correct the event date or attribute the ${formatTemporalValue(t)} activity to a documented predecessor institution.`,
-          is_defect: true,
-          evidence_mode: 'CROSS_CLAIM',
-        });
-      } else {
-        findings.push({
-          key: `inst-before-establishment-review:${f.entity_id}:${formatTemporalValue(t)}:${formatAxisYear(est.axis)}`,
-          category: 'IMPOSSIBLE_EVENT_ORDERING',
-          classification: 'POTENTIAL_INCONSISTENCY',
-          severity: 'MEDIUM',
-          title: `Unclassified pre-establishment reference for ${f.entity_label} (${formatTemporalValue(t)} vs established ${formatAxisYear(est.axis)})`,
-          affected_entities: resolveAffected([f.entity_id], entities, stats),
-          passages: [temporalPassage(f), temporalPassage(est.fact)],
-          conflict_hypothesis: `An event associated with ${f.entity_label} (${formatTemporalValue(t)}) precedes establishment (${formatAxisYear(est.axis)}), and source evidence does not conclusively establish whether a predecessor acted or the date is erroneous.`,
-          storytelling_context: 'Uncertain institutional continuity role; flagged for creator review rather than over-claiming a contradiction.',
-          review_guidance: 'Clarify whether a predecessor institution applies or correct the event date.',
-          is_defect: false,
-        });
+    const estGrp = instEstablished.get(f.entity_id);
+    if (estGrp) {
+      if (estGrp.conflicting) {
+        if (estGrp.entries.some((e) => isStrictlyBeforeBound(t, e.temporal))) {
+          findings.push({
+            key: `inst-before-establishment-ambiguous:${f.entity_id}:${formatTemporalValue(t)}`,
+            category: 'IMPOSSIBLE_EVENT_ORDERING',
+            classification: 'POTENTIAL_INCONSISTENCY',
+            severity: 'MEDIUM',
+            title: `Uncertain pre-establishment activity for ${f.entity_label} (${formatTemporalValue(t)}): conflicting authoritative establishment anchors`,
+            affected_entities: resolveAffected([f.entity_id], entities, stats),
+            passages: dedupePassages([temporalPassage(f), ...estGrp.entries.map((e) => temporalPassage(e.fact))]),
+            conflict_hypothesis: `${f.entity_label} has conflicting authoritative establishment dates; pre-establishment contradiction cannot be verified until the establishment date conflict is resolved.`,
+            storytelling_context: 'Conflicting establishment anchors are preserved together without first-match selection bias.',
+            review_guidance: `Resolve the conflicting establishment dates for ${f.entity_label} first.`,
+            is_defect: false,
+          });
+        }
+      } else if (isStrictlyBeforeBound(t, estGrp.canonical.temporal)) {
+        const est = estGrp.canonical;
+        const estLabel = formatTemporalValue(est.temporal);
+        const predGrp = predecessorBySuccessor.get(f.entity_id);
+        const pred = predGrp && !predGrp.conflicting ? predGrp.canonical : undefined;
+        const coveredByPredecessor =
+          f.temporal_actor_role === 'PREDECESSOR_INSTITUTION'
+          || (pred !== undefined && pred.temporal.start_axis !== null && t.start_axis !== null && t.start_axis >= pred.temporal.start_axis && f.temporal_actor_role !== 'INSTITUTIONAL_ACTION');
+        if (coveredByPredecessor) {
+          findings.push({
+            key: `inst-predecessor-continuity:${f.entity_id}:${formatTemporalValue(t)}:${estLabel}`,
+            category: 'IMPOSSIBLE_EVENT_ORDERING',
+            classification: 'CREATIVE_REVIEW_CANDIDATE',
+            severity: 'INFORMATIONAL',
+            title: `Predecessor institutional continuity for ${f.entity_label}: activity (${formatTemporalValue(t)}) precedes successor establishment (${estLabel})`,
+            affected_entities: resolveAffected([f.entity_id], entities, stats),
+            passages: [temporalPassage(f), temporalPassage(est.fact), ...(pred ? [temporalPassage(pred.fact)] : [])],
+            conflict_hypothesis: `Activity at ${formatTemporalValue(t)} predates ${f.entity_label}'s formal establishment (${estLabel}) but is covered by a documented predecessor institutional lineage${pred ? ` (${pred.fact.entity_label}, ${formatTemporalValue(pred.temporal)})` : ''}.`,
+            storytelling_context: 'Institutions evolve through predecessors, reorganizations, and successors; predecessor-era activity is compatible with a later successor founding.',
+            review_guidance: 'No contradiction fix required; preserve explicit distinction between predecessor and successor institution names.',
+            is_defect: false,
+          });
+        } else if (f.temporal_actor_role === 'INSTITUTIONAL_ACTION') {
+          findings.push({
+            key: `inst-before-establishment:${f.entity_id}:${formatTemporalValue(t)}:${estLabel}`,
+            category: 'IMPOSSIBLE_EVENT_ORDERING',
+            classification: 'VERIFIED_CONTRADICTION',
+            severity: 'HIGH',
+            title: `Institutional action for ${f.entity_label} (${formatTemporalValue(t)}) precedes its establishment (${estLabel})`,
+            affected_entities: resolveAffected([f.entity_id], entities, stats),
+            passages: [temporalPassage(f), temporalPassage(est.fact)],
+            conflict_hypothesis: `${f.entity_label} is credited with an established institutional action at ${formatTemporalValue(t)}, prior to its documented establishment in ${estLabel} with no applicable predecessor covering this act.`,
+            storytelling_context: 'An institution cannot act in its own established institutional capacity before it exists unless attributed to a documented predecessor.',
+            review_guidance: `Correct the event date or attribute the ${formatTemporalValue(t)} activity to a documented predecessor institution.`,
+            is_defect: true,
+            evidence_mode: 'CROSS_CLAIM',
+          });
+        } else {
+          findings.push({
+            key: `inst-before-establishment-review:${f.entity_id}:${formatTemporalValue(t)}:${estLabel}`,
+            category: 'IMPOSSIBLE_EVENT_ORDERING',
+            classification: 'POTENTIAL_INCONSISTENCY',
+            severity: 'MEDIUM',
+            title: `Unclassified pre-establishment reference for ${f.entity_label} (${formatTemporalValue(t)} vs established ${estLabel})`,
+            affected_entities: resolveAffected([f.entity_id], entities, stats),
+            passages: [temporalPassage(f), temporalPassage(est.fact)],
+            conflict_hypothesis: `An event associated with ${f.entity_label} (${formatTemporalValue(t)}) precedes establishment (${estLabel}), and source evidence does not conclusively establish whether a predecessor acted or the date is erroneous.`,
+            storytelling_context: 'Uncertain institutional continuity role; flagged for creator review rather than over-claiming a contradiction.',
+            review_guidance: 'Clarify whether a predecessor institution applies or correct the event date.',
+            is_defect: false,
+          });
+        }
       }
     }
 
     // 2. Action strictly after institutional dissolution
-    const dis = instDissolved.get(f.entity_id);
-    if (dis && t.end_axis > dis.axis) {
-      if (f.temporal_actor_role === 'SUCCESSOR_INSTITUTION' || dis.successorId) {
-        findings.push({
-          key: `inst-post-dissolution-successor:${f.entity_id}:${formatTemporalValue(t)}:${formatAxisYear(dis.axis)}`,
-          category: 'IMPOSSIBLE_EVENT_ORDERING',
-          classification: 'CREATIVE_REVIEW_CANDIDATE',
-          severity: 'INFORMATIONAL',
-          title: `Post-dissolution successor continuity for ${f.entity_label} (${formatTemporalValue(t)} after ${formatAxisYear(dis.axis)})`,
-          affected_entities: resolveAffected([f.entity_id], entities, stats),
-          passages: [temporalPassage(f), temporalPassage(dis.fact)],
-          conflict_hypothesis: `Activity at ${formatTemporalValue(t)} occurs after ${f.entity_label}'s dissolution (${formatAxisYear(dis.axis)}), with an applicable successor institution documented.`,
-          storytelling_context: 'Successor continuity explains post-dissolution institutional actions.',
-          review_guidance: 'No contradiction; keep successor attribution clear.',
-          is_defect: false,
-        });
-      } else if (dis.noSuccessor && f.temporal_actor_role === 'INSTITUTIONAL_ACTION') {
-        findings.push({
-          key: `inst-after-dissolution:${f.entity_id}:${formatTemporalValue(t)}:${formatAxisYear(dis.axis)}`,
-          category: 'IMPOSSIBLE_EVENT_ORDERING',
-          classification: 'VERIFIED_CONTRADICTION',
-          severity: 'HIGH',
-          title: `Institutional action for ${f.entity_label} (${formatTemporalValue(t)}) occurs after verified permanent dissolution (${formatAxisYear(dis.axis)})`,
-          affected_entities: resolveAffected([f.entity_id], entities, stats),
-          passages: [temporalPassage(f), temporalPassage(dis.fact)],
-          conflict_hypothesis: `${f.entity_label} is credited with an institutional action at ${formatTemporalValue(t)}, strictly after its verified dissolution in ${formatAxisYear(dis.axis)} where the source establishes no applicable successor.`,
-          storytelling_context: 'A permanently dissolved institution with no applicable successor cannot perform later institutional actions.',
-          review_guidance: `Verify whether ${f.entity_label} had an undocumented successor or correct the ${formatTemporalValue(t)} date.`,
-          is_defect: true,
-          evidence_mode: 'CROSS_CLAIM',
-        });
-      } else {
-        findings.push({
-          key: `inst-after-dissolution-insufficient:${f.entity_id}:${formatTemporalValue(t)}:${formatAxisYear(dis.axis)}`,
-          category: 'IMPOSSIBLE_EVENT_ORDERING',
-          classification: 'INSUFFICIENT_EVIDENCE',
-          severity: 'LOW',
-          title: `Post-dissolution continuity uncertain for ${f.entity_label} (${formatTemporalValue(t)} after ${formatAxisYear(dis.axis)})`,
-          affected_entities: resolveAffected([f.entity_id], entities, stats),
-          passages: [temporalPassage(f), temporalPassage(dis.fact)],
-          conflict_hypothesis: `Activity at ${formatTemporalValue(t)} postdates ${f.entity_label}'s dissolution (${formatAxisYear(dis.axis)}), but the source does not establish whether a successor or reorganization existed.`,
-          storytelling_context: 'Insufficient institutional continuity evidence; never assumed to be an objective contradiction without verifying no successor applies.',
-          review_guidance: 'Document any successor institution or confirm whether the dissolution terminated all successor authority.',
-          is_defect: false,
-        });
+    const disGrp = instDissolved.get(f.entity_id);
+    if (disGrp) {
+      if (disGrp.conflicting) {
+        if (disGrp.entries.some((d) => isStrictlyAfterBound(t, d.temporal))) {
+          findings.push({
+            key: `inst-after-dissolution-ambiguous:${f.entity_id}:${formatTemporalValue(t)}`,
+            category: 'IMPOSSIBLE_EVENT_ORDERING',
+            classification: 'POTENTIAL_INCONSISTENCY',
+            severity: 'MEDIUM',
+            title: `Uncertain post-dissolution activity for ${f.entity_label} (${formatTemporalValue(t)}): conflicting authoritative dissolution anchors`,
+            affected_entities: resolveAffected([f.entity_id], entities, stats),
+            passages: dedupePassages([temporalPassage(f), ...disGrp.entries.map((d) => temporalPassage(d.fact))]),
+            conflict_hypothesis: `${f.entity_label} has conflicting authoritative dissolution dates; post-dissolution contradiction cannot be verified until the dissolution date conflict is resolved.`,
+            storytelling_context: 'Conflicting dissolution anchors are preserved together without first-match selection bias.',
+            review_guidance: `Resolve the conflicting dissolution dates for ${f.entity_label} first.`,
+            is_defect: false,
+          });
+        }
+      } else if (isStrictlyAfterBound(t, disGrp.canonical.temporal)) {
+        const dis = disGrp.canonical;
+        const disLabel = formatTemporalValue(dis.temporal);
+        const noSuccessor = disGrp.entries.some((d) => d.fact.scope === 'verified_dissolution_no_successor');
+        const successorId = disGrp.entries.find((d) => d.fact.successor_entity_id)?.fact.successor_entity_id;
+        if (f.temporal_actor_role === 'SUCCESSOR_INSTITUTION' || successorId) {
+          findings.push({
+            key: `inst-post-dissolution-successor:${f.entity_id}:${formatTemporalValue(t)}:${disLabel}`,
+            category: 'IMPOSSIBLE_EVENT_ORDERING',
+            classification: 'CREATIVE_REVIEW_CANDIDATE',
+            severity: 'INFORMATIONAL',
+            title: `Post-dissolution successor continuity for ${f.entity_label} (${formatTemporalValue(t)} after ${disLabel})`,
+            affected_entities: resolveAffected([f.entity_id], entities, stats),
+            passages: [temporalPassage(f), temporalPassage(dis.fact)],
+            conflict_hypothesis: `Activity at ${formatTemporalValue(t)} occurs after ${f.entity_label}'s dissolution (${disLabel}), with an applicable successor institution documented.`,
+            storytelling_context: 'Successor continuity explains post-dissolution institutional actions.',
+            review_guidance: 'No contradiction; keep successor attribution clear.',
+            is_defect: false,
+          });
+        } else if (noSuccessor && f.temporal_actor_role === 'INSTITUTIONAL_ACTION') {
+          findings.push({
+            key: `inst-after-dissolution:${f.entity_id}:${formatTemporalValue(t)}:${disLabel}`,
+            category: 'IMPOSSIBLE_EVENT_ORDERING',
+            classification: 'VERIFIED_CONTRADICTION',
+            severity: 'HIGH',
+            title: `Institutional action for ${f.entity_label} (${formatTemporalValue(t)}) occurs after verified permanent dissolution (${disLabel})`,
+            affected_entities: resolveAffected([f.entity_id], entities, stats),
+            passages: [temporalPassage(f), temporalPassage(dis.fact)],
+            conflict_hypothesis: `${f.entity_label} is credited with an institutional action at ${formatTemporalValue(t)}, strictly after its verified dissolution in ${disLabel} where the source establishes no applicable successor.`,
+            storytelling_context: 'A permanently dissolved institution with no applicable successor cannot perform later institutional actions.',
+            review_guidance: `Verify whether ${f.entity_label} had an undocumented successor or correct the ${formatTemporalValue(t)} date.`,
+            is_defect: true,
+            evidence_mode: 'CROSS_CLAIM',
+          });
+        } else {
+          findings.push({
+            key: `inst-after-dissolution-insufficient:${f.entity_id}:${formatTemporalValue(t)}:${disLabel}`,
+            category: 'IMPOSSIBLE_EVENT_ORDERING',
+            classification: 'INSUFFICIENT_EVIDENCE',
+            severity: 'LOW',
+            title: `Post-dissolution continuity uncertain for ${f.entity_label} (${formatTemporalValue(t)} after ${disLabel})`,
+            affected_entities: resolveAffected([f.entity_id], entities, stats),
+            passages: [temporalPassage(f), temporalPassage(dis.fact)],
+            conflict_hypothesis: `Activity at ${formatTemporalValue(t)} postdates ${f.entity_label}'s dissolution (${disLabel}), but the source does not establish whether a successor or reorganization existed.`,
+            storytelling_context: 'Insufficient institutional continuity evidence; never assumed to be an objective contradiction without verifying no successor applies.',
+            review_guidance: 'Document any successor institution or confirm whether the dissolution terminated all successor authority.',
+            is_defect: false,
+          });
+        }
       }
     }
   }

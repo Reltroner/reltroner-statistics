@@ -152,8 +152,8 @@ test('D3-4: inverted BAC, AC, and cross-era intervals emit CHRONOLOGICAL_CONTRAD
 });
 
 // Scenario 5: Approximate date compatible with an exact date
-test('D3-5: approximate date is compatible with an exact date inside its envelope and stays APPROXIMATE', () => {
-  const approxPoint = temporalFact({ date: 'c. 950 BAC', entity_id: 'event:codex', path: 'content/events/a.md', locator: 'content/events/a.md#L5' });
+test('D3-5: approximate date is compatible with an exact date inside its declared bounds and stays APPROXIMATE', () => {
+  const approxPoint = temporalFact({ date: 'c. 950 ± 10 BAC', entity_id: 'event:codex', path: 'content/events/a.md', locator: 'content/events/a.md#L5' });
   const exactPoint = temporalFact({ date: '949 BAC', entity_id: 'event:codex', path: 'content/events/b.md', locator: 'content/events/b.md#L5' });
   assert.equal(approxPoint.temporal_precision, 'APPROXIMATE');
   const res1 = compareComparableFacts(approxPoint, exactPoint);
@@ -167,12 +167,12 @@ test('D3-5: approximate date is compatible with an exact date inside its envelop
 });
 
 // Scenario 6: Disjoint date bounds
-test('D3-6: strictly disjoint bounded or approximate date ranges produce VERIFIED_CONTRADICTION', () => {
+test('D3-6: strictly disjoint explicitly bounded date ranges produce VERIFIED_CONTRADICTION', () => {
   const before1100 = temporalFact({ date: 'before 1100 BAC', entity_id: 'event:disjoint', path: 'content/events/a.md', locator: 'content/events/a.md#L5' });
   const exact1050 = temporalFact({ date: '1050 BAC', entity_id: 'event:disjoint', path: 'content/events/b.md', locator: 'content/events/b.md#L5' });
   assert.equal(compareComparableFacts(before1100, exact1050).outcome, 'VERIFIED_CONTRADICTION');
 
-  const rangeA = parseBacAcExpression('c. 900–850 BAC')!;
+  const rangeA = parseBacAcExpression('between 900 and 850 BAC')!;
   const rangeB = parseBacAcExpression('1100 BAC')!;
   assert.equal(compareNormalizedTemporalValues(rangeA, rangeB).kind, 'DISJOINT_BOUNDS');
 });
@@ -398,7 +398,14 @@ test('D3-16/17/18: strict separation between temporal precedence, source-backed 
   // 17. Source-backed causal statement vs negated causal statement
   assert.equal(hasExplicitCausalStatement('The 1057 BAC crisis directly caused the migration wave.'), true);
   assert.equal(hasExplicitCausalStatement('Level 1 did not deterministically cause the 1048–1030 BAC war.'), false);
-  const validCausal: NarrativeRelationship = { ...baseRel, id: 'NREL-TEST00000002', type: 'CAUSES', causal_class: 'VERIFIED_CAUSAL', verification: 'VERIFIED_SOURCE_GROUNDED' };
+  const validCausal: NarrativeRelationship = {
+    ...baseRel,
+    id: 'NREL-TEST00000002',
+    type: 'CAUSES',
+    causal_class: 'VERIFIED_CAUSAL',
+    verification: 'VERIFIED_SOURCE_GROUNDED',
+    evidence_quote: 'The 1057 BAC crisis directly caused the migration wave.',
+  };
   assert.equal(classifyTemporalVsCausalLink(validCausal).valid, true);
   assert.equal(classifyTemporalVsCausalLink(validCausal).category, 'EXPLICIT_CAUSAL_DEPENDENCY');
 
