@@ -560,7 +560,6 @@ test('D3-23/24: chronology contradiction keeps stable ID under unrelated edits, 
   const run2 = await buildScenario('<!-- unrelated editorial note 1 -->\n\nExtra context paragraph.\n\nAnother paragraph.\n\n');
 
   assert.equal(run1.creative.rules_version, CREATIVE_RULES_VERSION);
-  assert.equal(run1.creative.rules_version, '2.3.0');
   assert.doesNotThrow(() => CreativeArtifactSchema.parse(run1.creative));
 
   const check1 = await verifyCreativeEvidence(run1.creative, { production: run1.prod, remodeling: run1.remod, graph: run1.graph, stats: run1.stats });

@@ -24,6 +24,8 @@ import {
   PHASE_D2_FACT_FAMILIES,
   PHASE_D3_FACT_FAMILIES,
   PHASE_D3_TEMPORAL_FAMILIES,
+  PHASE_D4_CONTINUITY_FAMILIES,
+  PHASE_D4_FACT_FAMILIES,
   compareComparableFacts,
   extractNccmFacts,
   runFactConsistencyAudit,
@@ -65,6 +67,34 @@ import {
   type TemporalPrecision,
 } from './temporal-contracts.ts';
 import { extractChronologyFacts, runChronologicalIntegrityChecks } from './chronology-checks.ts';
+import {
+  AUTHORITY_SEMANTIC_KINDS,
+  DISTINCT_SEMANTIC_PAIRS,
+  EXPLICITLY_UNSUPPORTED_CONTINUITY_FORMATS,
+  areAuthoritySemanticsDistinct,
+  areLinkedAspectDossiers,
+  buildEntityIdentityRegistry,
+  evaluateDerivedPathInference,
+  resolveEntityIdentity,
+  verifyRelationshipAttribution,
+  type AspectDossierLink,
+  type AuthoritySemanticKind,
+  type CategoricalExclusivity,
+  type CategoricalFactValue,
+  type CategoricalPolarity,
+  type ContinuityFactPredicate,
+  type DerivedPathStep,
+  type DerivedRelationClaimKind,
+  type EntityIdentityRecord,
+  type EntityIdentityRegistry,
+  type EntityResolutionResult,
+  type EntityResolutionStatus,
+  type ExplicitAliasEvidence,
+  type HistoricalNameEvidence,
+  type PathEdgeSemantic,
+  type TransitiveInferenceAssessment,
+} from './continuity-contracts.ts';
+import { extractContinuityFacts, resolveDocCanonicalEntity, runContinuityIntegrityChecks } from './continuity-checks.ts';
 import { discoverCreativeOpportunities } from './opportunity-engine.ts';
 import { buildRefactoringPlans } from './refactor-engine.ts';
 import { buildRemodelingScenarios, buildSeedProposals, simulateNarrativeImpact } from './remodel-engine.ts';
@@ -82,15 +112,24 @@ import { getAiAdapterStatus, generateDeterministicIdeation } from './ai-adapter.
  *        unknown temporal precision, incompatible calendar isolation, treaty signing/ratification/effective sequence,
  *        institutional establishment/predecessor/dissolution checks, verified before/after prerequisites, strict
  *        temporal ordering cycle detection, and strict temporal-vs-causal relationship governance).
+ * 2.4.0: Phase D.4 entity identity resolution, institutional/geopolitical/character continuity (explicit aliases,
+ *        historical names, multi-aspect dossiers, homonym ambiguity preservation, Section 10 authority & relationship
+ *        semantic boundaries, law jurisdiction/exemption checks, technology capability-vs-usage checks, exclusive
+ *        officeholder tenure checks, non-transitive dependency-path inference guard, and relationship attribution).
  */
-export const CREATIVE_RULES_VERSION = '2.3.0';
+export const CREATIVE_RULES_VERSION = '2.4.0';
 
 export {
+  AUTHORITY_SEMANTIC_KINDS,
+  DISTINCT_SEMANTIC_PAIRS,
+  EXPLICITLY_UNSUPPORTED_CONTINUITY_FORMATS,
   EXPLICITLY_UNSUPPORTED_FORMATS,
   EXPLICITLY_UNSUPPORTED_TEMPORAL_FORMATS,
   PHASE_D2_FACT_FAMILIES,
   PHASE_D3_FACT_FAMILIES,
   PHASE_D3_TEMPORAL_FAMILIES,
+  PHASE_D4_CONTINUITY_FAMILIES,
+  PHASE_D4_FACT_FAMILIES,
   extractNarrativeKnowledge,
   runNarrativeAudit,
   classifyPreFoundationEventRole,
@@ -98,6 +137,15 @@ export {
   extractNccmFacts,
   extractChronologyFacts,
   runChronologicalIntegrityChecks,
+  extractContinuityFacts,
+  resolveDocCanonicalEntity,
+  runContinuityIntegrityChecks,
+  areAuthoritySemanticsDistinct,
+  areLinkedAspectDossiers,
+  buildEntityIdentityRegistry,
+  evaluateDerivedPathInference,
+  resolveEntityIdentity,
+  verifyRelationshipAttribution,
   runFactConsistencyAudit,
   inferSourcePrecision,
   normalizeNumericFact,
@@ -128,14 +176,29 @@ export {
   generateDeterministicIdeation,
 };
 export type {
+  AspectDossierLink,
+  AuthoritySemanticKind,
+  CategoricalExclusivity,
+  CategoricalFactValue,
+  CategoricalPolarity,
   ComparableFact,
+  ContinuityFactPredicate,
+  DerivedPathStep,
+  DerivedRelationClaimKind,
+  EntityIdentityRecord,
+  EntityIdentityRegistry,
+  EntityResolutionResult,
+  EntityResolutionStatus,
   EpistemicRelationCategory,
+  ExplicitAliasEvidence,
   FactComparisonOutcome,
   FactComparisonResult,
   FactConsistencyAuditOutput,
   FactExtractionCoverage,
   FactPredicate,
+  HistoricalNameEvidence,
   NormalizedTemporalValue,
+  PathEdgeSemantic,
   StrictTemporalEdge,
   TemporalCalendar,
   TemporalComparisonKind,
@@ -145,6 +208,7 @@ export type {
   TemporalOverlapKind,
   TemporalPrecision,
   ToleranceBasis,
+  TransitiveInferenceAssessment,
 };
 
 export interface EvidenceViolation {
@@ -269,6 +333,15 @@ export async function verifyCreativeEvidence(
           code: 'UNSUPPORTED_VERIFIED_LINK',
           where: `relationship ${r.id}`,
           detail: attrEval.violation_reason ?? 'Verified CAUSES relationship lacks verifiable source/target causal attribution',
+        });
+      }
+    } else if (r.verification !== 'CANDIDATE_HYPOTHESIS') {
+      const relAttr = verifyRelationshipAttribution(r, entityById.get(r.source_id), entityById.get(r.target_id));
+      if (!relAttr.valid) {
+        violations.push({
+          code: 'UNSUPPORTED_VERIFIED_LINK',
+          where: `relationship ${r.id}`,
+          detail: relAttr.violation_reason ?? 'Verified relationship lacks valid entity attribution or relies on unsupported transitive inference',
         });
       }
     }

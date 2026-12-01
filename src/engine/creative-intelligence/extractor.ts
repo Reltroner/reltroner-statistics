@@ -109,7 +109,15 @@ async function readDoc(snapshot: SourceSnapshot, path: string, side: GraphSide):
   };
 }
 
-function classifyFolderKind(path: string, stem: string): NarrativeEntityKind | null {
+const NON_COUNTRY_FACTION_STEMS = new Set([
+  'asthortera-countryball-sovereignty-forms',
+  'asthortera-professional-and-psychosocial-pressure',
+  'fractal-civilizations',
+  'international-family',
+  'reltronland-eternal-civilization',
+]);
+
+function classifyFolderKind(path: string, stem: string, knownCountrySlugs?: ReadonlySet<string>): NarrativeEntityKind | null {
   if (path.startsWith('content/characters/')) return 'character';
   if (path.startsWith('content/organizations/')) return stem.includes('bank') || stem.includes('authority') || stem.includes('command') ? 'institution' : 'organization';
   if (path.startsWith('content/laws/')) return stem.includes('accord') || stem.includes('treaty') ? 'treaty' : 'law';
@@ -127,6 +135,13 @@ function classifyFolderKind(path: string, stem: string): NarrativeEntityKind | n
   if (path.startsWith('content/factions/')) {
     if (stem === 'henchoway' || stem === 'bureaucracy-bros') return 'faction';
     if (stem.includes('-vs-')) return 'conflict';
+    const s = slug(stem);
+    if (
+      NON_COUNTRY_FACTION_STEMS.has(s)
+      || (!knownCountrySlugs?.has(s) && /(?:sovereignty-forms|civilizations|international-family|eternal-civilization|pressure|framework|guide|overview|map)$/.test(s))
+    ) {
+      return s.includes('civilization') || s.includes('doctrine') || s.includes('framework') ? 'principle' : 'theme';
+    }
     return 'nation';
   }
   return null;
@@ -242,10 +257,11 @@ export async function extractNarrativeKnowledge(input: {
   }
 
   // 3. Markdown documents across the worldbuilding collections: one entity per document.
+  const knownCountrySlugs = new Set(stats.entities.filter((e) => e.kind === 'country').map((e) => e.id.replace(/^country:/, '')));
   for (const file of audit.files) {
     if (file.kind !== 'markdown' || file.path.startsWith('content/blog/') || file.path.startsWith('content/music/') || file.path.startsWith('content/video/')) continue;
     const stem = file.path.split('/').pop()!.replace(/\.md$/i, '');
-    const folderKind = classifyFolderKind(file.path, stem);
+    const folderKind = classifyFolderKind(file.path, stem, knownCountrySlugs);
     if (!folderKind) continue;
     const side: GraphSide = file.classification === 'DRAFT_ONLY' ? 'remodeling' : file.classification === 'PRODUCTION_ONLY' ? 'production' : 'both';
     const doc = await readDoc(file.classification === 'DRAFT_ONLY' ? remodeling : production, file.path, side);
@@ -348,7 +364,7 @@ export async function extractNarrativeKnowledge(input: {
   const named = [...entities.values()].filter((e) => ['nation', 'character', 'faction', 'institution', 'philosophy'].includes(e.kind) && e.name.length >= 4);
   for (const [, doc] of parsedDocs) {
     const stem = doc.path.split('/').pop()!.replace(/\.md$/i, '');
-    const folderKind = classifyFolderKind(doc.path, stem);
+    const folderKind = classifyFolderKind(doc.path, stem, knownCountrySlugs);
     if (!folderKind) continue;
     const docEntityId = folderKind === 'nation' && entities.has(`nar:nation:${slug(stem)}`) ? `nar:nation:${slug(stem)}` : `nar:${folderKind}:${slug(stem)}`;
     if (!entities.has(docEntityId)) continue;
