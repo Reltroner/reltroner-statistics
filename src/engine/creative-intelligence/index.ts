@@ -20,6 +20,8 @@ import { sha256Hex } from '../git-objects.ts';
 import { extractNarrativeKnowledge } from './extractor.ts';
 import { classifyPreFoundationEventRole, runNarrativeAudit } from './audit-engine.ts';
 import {
+  EXPLICITLY_UNSUPPORTED_FORMATS,
+  PHASE_D2_FACT_FAMILIES,
   compareComparableFacts,
   extractNccmFacts,
   runFactConsistencyAudit,
@@ -30,6 +32,7 @@ import {
   type FactExtractionCoverage,
   type FactPredicate,
 } from './fact-consistency.ts';
+import { inferSourcePrecision, normalizeNumericFact, withinJustifiedTolerance } from './numerical-contracts.ts';
 import { discoverCreativeOpportunities } from './opportunity-engine.ts';
 import { buildRefactoringPlans } from './refactor-engine.ts';
 import { buildRemodelingScenarios, buildSeedProposals, simulateNarrativeImpact } from './remodel-engine.ts';
@@ -37,18 +40,27 @@ import { getAiAdapterStatus, generateDeterministicIdeation } from './ai-adapter.
 
 /**
  * 2.0.0: citations are resolved from pinned blobs; name co-occurrence yields candidate links only.
- * 2.1.0: Phase D.1 generalized cross-document fact consistency checks, pre-foundation temporal semantics,
- *        RVD foundation conflict fix, and strict JSON pointer + claimed value evidence verification.
+ * 2.1.0: Phase D.1 + D.1a generalized cross-document fact consistency checks, pre-foundation temporal semantics,
+ *        RVD foundation conflict fix, strict JSON pointer + claimed value verification, and stable finding IDs.
+ * 2.2.0: Phase D.2 extended cross-domain numerical integrity (GDP, GDP/capita, GDP share, SDI + components,
+ *        Gini, real GDP growth, TFR, life expectancy/mortality, primary ancestry shares, terrestrial surface
+ *        shares, principal habitat shares, spatial volume, source-precision rounding tolerances, and
+ *        complementary composition/macro invariants).
  */
-export const CREATIVE_RULES_VERSION = '2.1.0';
+export const CREATIVE_RULES_VERSION = '2.2.0';
 
 export {
+  EXPLICITLY_UNSUPPORTED_FORMATS,
+  PHASE_D2_FACT_FAMILIES,
   extractNarrativeKnowledge,
   runNarrativeAudit,
   classifyPreFoundationEventRole,
   compareComparableFacts,
   extractNccmFacts,
   runFactConsistencyAudit,
+  inferSourcePrecision,
+  normalizeNumericFact,
+  withinJustifiedTolerance,
   discoverCreativeOpportunities,
   buildRefactoringPlans,
   buildRemodelingScenarios,
