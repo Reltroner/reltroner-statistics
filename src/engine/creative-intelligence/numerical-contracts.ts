@@ -8,6 +8,21 @@
 
 import { SHARE_TOLERANCE } from '../../domain/composition.ts';
 
+/**
+ * Pure IEEE-754 floating-point comparison epsilon (for exact unit-converted values).
+ * Never set to a wide arbitrary relative tolerance (such as 1e-6), which would equate
+ * multi-quadrillion USD or multi-million sentient disagreements on Asthortera scales.
+ */
+export const FLOAT_REL_EPS = 1e-12;
+export const FLOAT_ABS_EPS = 1e-12;
+
+export type ToleranceBasis =
+  | 'EXACT_OR_FLOAT_EPSILON'
+  | 'DISPLAY_ROUNDING'
+  | 'SOURCE_CONTRACT_TOLERANCE';
+
+export { SHARE_TOLERANCE };
+
 export type ExtendedFactPredicate =
   | 'sovereign_foundation_year'
   | 'event_date_bac'
@@ -223,105 +238,113 @@ export function normalizeNumericFact(
       const scale = POP_UNIT_TO_BILLION[key];
       return scale === undefined
         ? null
-        : { value: val * scale, canonicalUnit: 'billion sentients', unitScale: scale, minAbsTolerance: 0, minRelTolerance: 1e-6 };
+        : { value: val * scale, canonicalUnit: 'billion sentients', unitScale: scale, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
     }
     case 'national_land_area': {
       const scale = AREA_UNIT_TO_MILLION_KM2[key];
       return scale === undefined
         ? null
-        : { value: val * scale, canonicalUnit: 'million km²', unitScale: scale, minAbsTolerance: 0, minRelTolerance: 1e-6 };
+        : { value: val * scale, canonicalUnit: 'million km²', unitScale: scale, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
     }
     case 'gdp_annual': {
       const cur = (currency ?? (key.includes('usd') ? 'USD' : '')).toUpperCase();
       if (cur && cur !== 'USD') {
         // Non-USD currency stays strictly in its own currency unit (never silently converted to USD).
-        return { value: val, canonicalUnit: `${cur} (${key})`, unitScale: 1, minAbsTolerance: 0, minRelTolerance: 1e-6 };
+        return { value: val, canonicalUnit: `${cur} (${key})`, unitScale: 1, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
       }
       const scale = GDP_USD_TO_USD[key];
       return scale === undefined
         ? null
-        : { value: val * scale, canonicalUnit: 'USD', unitScale: scale, minAbsTolerance: 0, minRelTolerance: 1e-6 };
+        : { value: val * scale, canonicalUnit: 'USD', unitScale: scale, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
     }
     case 'gdp_per_capita': {
       const cur = (currency ?? (key.includes('usd') ? 'USD' : '')).toUpperCase();
       if (cur && cur !== 'USD') {
-        return { value: val, canonicalUnit: `${cur} per sentient (${key})`, unitScale: 1, minAbsTolerance: 0, minRelTolerance: 1e-6 };
+        return { value: val, canonicalUnit: `${cur} per sentient (${key})`, unitScale: 1, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
       }
       const scale = GDP_PER_CAPITA_USD_TO_USD[key];
       return scale === undefined
         ? null
-        : { value: val * scale, canonicalUnit: 'USD per sentient', unitScale: scale, minAbsTolerance: 0, minRelTolerance: 1e-6 };
+        : { value: val * scale, canonicalUnit: 'USD per sentient', unitScale: scale, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
     }
     case 'gdp_planet_share': {
       const scale = RATIO_OR_PERCENT_TO_PERCENT[key];
       return scale === undefined
         ? null
-        : { value: val * scale, canonicalUnit: 'percent of planetary GDP', unitScale: scale, minAbsTolerance: 1e-6, minRelTolerance: 1e-6 };
+        : { value: val * scale, canonicalUnit: 'percent of planetary GDP', unitScale: scale, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
     }
     case 'sdi': {
-      // Strictly 0–1 scale; 0–100 or other scales are incompatible.
+      // Strictly 0–1 scale; 0–100 or other scales are unsupported and rejected as incompatible.
       if (key !== 'scale 0–1' && key !== 'scale 0-1' && key !== 'index 0–1' && key !== 'index 0-1') return null;
-      return { value: val, canonicalUnit: 'scale 0–1', unitScale: 1, minAbsTolerance: 1e-6, minRelTolerance: 0 };
+      return { value: val, canonicalUnit: 'scale 0–1', unitScale: 1, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
     }
     case 'income_gini': {
-      // Strictly 0–1 coefficient; 0–100 Gini index is an incompatible scale unless converted explicitly by source.
+      // Strictly 0–1 coefficient; 0–100 Gini index is unsupported and rejected as incompatible.
       if (key !== 'coefficient 0–1' && key !== 'coefficient 0-1' && key !== 'scale 0–1' && key !== 'scale 0-1') return null;
-      return { value: val, canonicalUnit: 'coefficient 0–1', unitScale: 1, minAbsTolerance: 1e-6, minRelTolerance: 0 };
+      return { value: val, canonicalUnit: 'coefficient 0–1', unitScale: 1, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
     }
     case 'real_gdp_growth': {
       if (key.includes('cumulative')) return null;
       const scale = RATIO_OR_PERCENT_TO_PERCENT[key];
       return scale === undefined
         ? null
-        : { value: val * scale, canonicalUnit: 'percent per year', unitScale: scale, minAbsTolerance: 1e-6, minRelTolerance: 1e-6 };
+        : { value: val * scale, canonicalUnit: 'percent per year', unitScale: scale, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
     }
     case 'population_growth_rate': {
       if (key.includes('cumulative')) return null;
       const scale = RATIO_OR_PERCENT_TO_PERCENT[key];
       return scale === undefined
         ? null
-        : { value: val * scale, canonicalUnit: 'percent per year', unitScale: scale, minAbsTolerance: 1e-6, minRelTolerance: 1e-6 };
+        : { value: val * scale, canonicalUnit: 'percent per year', unitScale: scale, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
     }
     case 'fertility_tfr': {
       if (key !== 'births per woman' && key !== 'children per woman' && key !== 'tfr' && key !== 'children per sentient') return null;
-      return { value: val, canonicalUnit: 'children per woman', unitScale: 1, minAbsTolerance: 1e-6, minRelTolerance: 0 };
+      return { value: val, canonicalUnit: 'children per woman', unitScale: 1, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
     }
     case 'mortality_metric': {
       if (key === 'years' || key === 'year') {
-        return { value: val, canonicalUnit: 'years', unitScale: 1, minAbsTolerance: 1e-6, minRelTolerance: 1e-6 };
+        return { value: val, canonicalUnit: 'years', unitScale: 1, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
       }
       if (key === 'deaths per 1000' || key === 'deaths per 1,000' || key === 'per 1000' || key === 'per 1,000') {
-        return { value: val, canonicalUnit: 'deaths per 1000', unitScale: 1, minAbsTolerance: 1e-6, minRelTolerance: 1e-6 };
+        return { value: val, canonicalUnit: 'deaths per 1000', unitScale: 1, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
       }
       return null;
     }
     case 'primary_ancestry_share': {
+      // Individual share comparison uses strict floating-point epsilon + display rounding;
+      // SHARE_TOLERANCE (1e-4) applies strictly to 100%-sum closure invariants, never exact individual claims.
       if (key !== '%' && key !== 'percent' && key !== 'pct' && key !== 'percent of national residents' && key !== 'percent of planetary residents') return null;
-      return { value: val, canonicalUnit: 'percent of residents', unitScale: 1, minAbsTolerance: SHARE_TOLERANCE, minRelTolerance: 0 };
+      return { value: val, canonicalUnit: 'percent of residents', unitScale: 1, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
     }
     case 'terrestrial_surface_share': {
       if (key !== '%' && key !== 'percent' && key !== 'pct' && key !== 'percent of terrestrial land area') return null;
-      return { value: val, canonicalUnit: 'percent of terrestrial land area', unitScale: 1, minAbsTolerance: SHARE_TOLERANCE, minRelTolerance: 0 };
+      return { value: val, canonicalUnit: 'percent of terrestrial land area', unitScale: 1, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
     }
     case 'principal_habitat_share': {
       if (key !== '%' && key !== 'percent' && key !== 'pct' && key !== 'percent of unique usual residents') return null;
-      return { value: val, canonicalUnit: 'percent of unique usual residents', unitScale: 1, minAbsTolerance: SHARE_TOLERANCE, minRelTolerance: 0 };
+      return { value: val, canonicalUnit: 'percent of unique usual residents', unitScale: 1, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
     }
     case 'spatial_volume': {
       const scale = VOLUME_TO_KM3[key];
       return scale === undefined
         ? null
-        : { value: val * scale, canonicalUnit: 'km³', unitScale: scale, minAbsTolerance: 0, minRelTolerance: 1e-6 };
+        : { value: val * scale, canonicalUnit: 'km³', unitScale: scale, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
     }
     default:
-      return { value: val, canonicalUnit: key, unitScale: 1, minAbsTolerance: 1e-6, minRelTolerance: 1e-6 };
+      return { value: val, canonicalUnit: key, unitScale: 1, minAbsTolerance: FLOAT_ABS_EPS, minRelTolerance: FLOAT_REL_EPS };
   }
 }
 
 /**
- * Compare two normalized values from the same metric family using justified source-precision
- * tolerances. Half-ULP rounding bounds apply ONLY when a source carries explicit display rounding
- * precision; identical-precision integers never falsely agree across a 1-unit difference.
+ * Compare two normalized values from the same metric family while keeping four tolerance classes distinct:
+ *  1. Exact / numerical floating-point error (`FLOAT_REL_EPS = 1e-12`, `FLOAT_ABS_EPS = 1e-12`).
+ *  2. Display rounding uncertainty (`halfUlpInCanonicalUnit`), active ONLY when two values differ
+ *     in display resolution (e.g. exact JSON vs rounded Markdown table, or 4-dec vs 3-dec display).
+ *     Two exact values (both without display rounding) and two same-resolution rounded values
+ *     (e.g. `0.984` vs `0.985`, or `64%` vs `65%`) get `roundingTol = 0` so material 1-ULP
+ *     disagreements are never silently equated.
+ *  3. Explicit source-contract aggregate/model tolerance (`sourceContractTolerance`, default `0`).
+ *  4. Exact factual mismatch (`equal: false`).
  */
 export function withinJustifiedTolerance(
   a: NormalizedNumericValue,
@@ -330,21 +353,28 @@ export function withinJustifiedTolerance(
   bDecimals?: number | null,
   aSciExp = 0,
   bSciExp = 0,
-): { equal: boolean; tolerance: number; diff: number } {
+  sourceContractTolerance = 0,
+): { equal: boolean; tolerance: number; diff: number; basis: ToleranceBasis } {
   const diff = Math.abs(a.value - b.value);
-  const baseTol = Math.max(
+  const floatTol = Math.max(
     a.minAbsTolerance,
     b.minAbsTolerance,
     Math.max(a.minRelTolerance, b.minRelTolerance) * Math.max(1, Math.abs(a.value), Math.abs(b.value)),
   );
   const aHalf = halfUlpInCanonicalUnit(aDecimals, a.unitScale, aSciExp);
   const bHalf = halfUlpInCanonicalUnit(bDecimals, b.unitScale, bSciExp);
-  // Sum half-ULP bounds when sources were independently rounded to display precision,
-  // except two 0-decimal integers of identical unitScale where diff >= 1 is always material.
-  const roundingTol =
-    aDecimals === 0 && bDecimals === 0 && aSciExp === 0 && bSciExp === 0 && a.unitScale === b.unitScale
-      ? 0
-      : aHalf + bHalf;
-  const tolerance = Math.max(baseTol, roundingTol);
-  return { equal: diff <= tolerance, tolerance, diff };
+  const sameDisplayResolution =
+    aHalf > 0 && bHalf > 0 && Math.abs(aHalf - bHalf) <= FLOAT_REL_EPS * Math.max(aHalf, bHalf);
+  const roundingTol = sameDisplayResolution ? 0 : aHalf + bHalf;
+  const contractTol = Number.isFinite(sourceContractTolerance) && sourceContractTolerance > 0 ? sourceContractTolerance : 0;
+  const tolerance = Math.max(floatTol, roundingTol, contractTol);
+  let basis: ToleranceBasis = 'EXACT_OR_FLOAT_EPSILON';
+  if (diff <= floatTol) {
+    basis = 'EXACT_OR_FLOAT_EPSILON';
+  } else if (contractTol > 0 && contractTol >= roundingTol) {
+    basis = 'SOURCE_CONTRACT_TOLERANCE';
+  } else if (roundingTol > 0) {
+    basis = 'DISPLAY_ROUNDING';
+  }
+  return { equal: diff <= tolerance, tolerance, diff, basis };
 }

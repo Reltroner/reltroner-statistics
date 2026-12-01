@@ -37,10 +37,12 @@ import {
   normalizeNumericFact,
   withinJustifiedTolerance,
   type ExtendedFactPredicate,
+  type ToleranceBasis,
 } from './numerical-contracts.ts';
 
 export type FactPredicate = ExtendedFactPredicate;
 export { EXPLICITLY_UNSUPPORTED_FORMATS, PHASE_D2_FACT_FAMILIES };
+export type { ToleranceBasis };
 
 export type FactValue =
   | { type: 'integer_bac'; value: number }
@@ -117,6 +119,7 @@ export interface FactComparisonResult {
   b: ComparableFact;
   normalized_a?: string;
   normalized_b?: string;
+  tolerance_basis?: ToleranceBasis;
 }
 
 export interface FactExtractionIssue {
@@ -132,15 +135,24 @@ export interface FactExtractionIssue {
 }
 
 export interface FactExtractionCoverage {
+  total_corpus_documents: number;
   eligible_documents: number;
   inspected_documents: number;
   supported_fact_families: readonly FactPredicate[];
+  populated_fact_families: readonly FactPredicate[];
+  populated_assigned_fact_families: readonly FactPredicate[];
   extracted_production_facts: number;
   extracted_remodeling_facts: number;
+  extracted_assigned_facts: number;
+  extracted_unknown_facts: number;
   facts_by_predicate: Record<string, number>;
+  assigned_facts_by_predicate: Record<string, number>;
+  unknown_facts_by_predicate: Record<string, number>;
   facts_extracted: number;
   pairs_compared: number;
   agreements: number;
+  exact_agreements: number;
+  rounded_agreements: number;
   proposal_comparisons: number;
   contradictions: number;
   potential_inconsistencies: number;
@@ -182,10 +194,35 @@ function formatFactValue(f: ComparableFact): string {
   }
 }
 
+const REQUIRES_MONETARY_CONTEXT = new Set<FactPredicate>(['gdp_annual', 'gdp_per_capita']);
+const REQUIRES_DENOMINATOR_CONTEXT = new Set<FactPredicate>([
+  'gdp_per_capita',
+  'gdp_planet_share',
+  'primary_ancestry_share',
+  'terrestrial_surface_share',
+  'principal_habitat_share',
+]);
+const UNKNOWN_CONTEXT_RE = /^(?:unknown|unspecified|unassigned|n\/a|none|tbd)$/i;
+
+function hasValidContext(v: string | undefined): boolean {
+  if (!v) return false;
+  const t = v.trim();
+  return t.length > 0 && !UNKNOWN_CONTEXT_RE.test(t);
+}
+
+function resolvedCurrency(f: ComparableFact): string | null {
+  if (hasValidContext(f.currency)) return f.currency!.trim().toUpperCase();
+  const unitKey = normUnitKey(f.unit);
+  if (/\busd\b/.test(unitKey)) return 'USD';
+  return null;
+}
+
 /**
  * Pure deterministic comparator for two source-grounded facts.
- * Enforces identity, calendar, temporal, denominator/scope, unit normalization, epistemic authority,
- * and narrative framing distinctions without fabricating or silently overriding canon.
+ * Enforces identity, calendar, temporal, denominator/scope, currency, valuation basis, unit
+ * normalization, epistemic authority, and narrative framing distinctions without fabricating or
+ * silently overriding canon. Where required context is omitted on either side, returns
+ * `INSUFFICIENT_EVIDENCE` rather than producing a falsely verified comparison.
  */
 export function compareComparableFacts(a: ComparableFact, b: ComparableFact): FactComparisonResult {
   if (a.entity_id !== b.entity_id || a.predicate !== b.predicate) {
@@ -197,6 +234,9 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
   if (a.value.type === 'null_or_missing' || b.value.type === 'null_or_missing' || a.canon_status === 'INSUFFICIENT_DATA' || b.canon_status === 'INSUFFICIENT_DATA') {
     return { outcome: 'INSUFFICIENT_EVIDENCE', reason: 'At least one claim is unassigned, null or missing; absence is never treated as zero or a contradiction.', a, b };
   }
+  if (a.predicate !== 'source_document_reference' && (!hasValidContext(a.temporal_ref) || !hasValidContext(b.temporal_ref))) {
+    return { outcome: 'INSUFFICIENT_EVIDENCE', reason: 'Missing or unspecified temporal context on at least one claim; time-bound facts cannot be verified without a reference period.', a, b };
+  }
   if (a.calendar !== b.calendar) {
     return { outcome: 'INCOMPATIBLE_MEASUREMENT', reason: `Incompatible calendar systems (${a.calendar} vs ${b.calendar}).`, a, b };
   }
@@ -206,14 +246,37 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
   if (a.scope !== b.scope) {
     return { outcome: 'INCOMPATIBLE_SCOPE', reason: `Incompatible measurement scopes/denominators (${a.scope} vs ${b.scope}).`, a, b };
   }
-  if (a.denominator && b.denominator && a.denominator !== b.denominator) {
-    return { outcome: 'INCOMPATIBLE_SCOPE', reason: `Incompatible denominators (${a.denominator} vs ${b.denominator}).`, a, b };
+
+  // Denominator completeness & compatibility guard
+  const aDen = hasValidContext(a.denominator) ? a.denominator!.trim() : null;
+  const bDen = hasValidContext(b.denominator) ? b.denominator!.trim() : null;
+  if (aDen && bDen) {
+    if (aDen !== bDen) {
+      return { outcome: 'INCOMPATIBLE_SCOPE', reason: `Incompatible denominators (${aDen} vs ${bDen}).`, a, b };
+    }
+  } else if (REQUIRES_DENOMINATOR_CONTEXT.has(a.predicate) || aDen || bDen) {
+    return { outcome: 'INSUFFICIENT_EVIDENCE', reason: 'Missing required denominator context on at least one claim; cannot verify ratio/per-capita/share equivalence without both denominators.', a, b };
   }
-  if (a.price_basis && b.price_basis && a.price_basis !== b.price_basis) {
-    return { outcome: 'INCOMPATIBLE_MEASUREMENT', reason: `Incompatible economic/valuation definitions (${a.price_basis} vs ${b.price_basis}).`, a, b };
+
+  // Monetary currency & valuation-basis completeness & compatibility guards
+  const aCur = resolvedCurrency(a);
+  const bCur = resolvedCurrency(b);
+  if (aCur && bCur) {
+    if (aCur !== bCur) {
+      return { outcome: 'INCOMPATIBLE_UNIT', reason: `Incompatible currencies (${aCur} vs ${bCur}); never equate nominal amounts across currencies.`, a, b };
+    }
+  } else if (REQUIRES_MONETARY_CONTEXT.has(a.predicate) || aCur || bCur) {
+    return { outcome: 'INSUFFICIENT_EVIDENCE', reason: 'Missing required currency context on at least one monetary claim.', a, b };
   }
-  if (a.currency && b.currency && a.currency.toUpperCase() !== b.currency.toUpperCase()) {
-    return { outcome: 'INCOMPATIBLE_UNIT', reason: `Incompatible currencies (${a.currency} vs ${b.currency}); never equate nominal amounts across currencies.`, a, b };
+
+  const aBasis = hasValidContext(a.price_basis) ? a.price_basis!.trim() : null;
+  const bBasis = hasValidContext(b.price_basis) ? b.price_basis!.trim() : null;
+  if (aBasis && bBasis) {
+    if (aBasis !== bBasis) {
+      return { outcome: 'INCOMPATIBLE_MEASUREMENT', reason: `Incompatible economic/valuation definitions (${aBasis} vs ${bBasis}).`, a, b };
+    }
+  } else if (REQUIRES_MONETARY_CONTEXT.has(a.predicate) || aBasis || bBasis) {
+    return { outcome: 'INSUFFICIENT_EVIDENCE', reason: 'Missing required valuation/price basis context (e.g. nominal vs PPP/real) on at least one monetary claim.', a, b };
   }
 
   // Authority & storytelling framing guards take precedence over raw value divergence.
@@ -239,7 +302,12 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
       return { outcome: 'INCOMPATIBLE_UNIT', reason: `Incompatible BAC units (${a.unit} vs ${b.unit}).`, a, b };
     }
     if (a.value.value === b.value.value) {
-      return { outcome: 'COMPATIBLE_AGREEMENT', reason: `Both sources record ${a.value.value} BAC.`, a, b, normalized_a: `${a.value.value} BAC`, normalized_b: `${b.value.value} BAC` };
+      return {
+        outcome: 'COMPATIBLE_AGREEMENT',
+        reason: `Both sources record ${a.value.value} BAC.`,
+        a, b, normalized_a: `${a.value.value} BAC`, normalized_b: `${b.value.value} BAC`,
+        tolerance_basis: 'EXACT_OR_FLOAT_EPSILON',
+      };
     }
     return {
       outcome: isAuthoritativeProductionCanon(a) && isAuthoritativeProductionCanon(b) ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY',
@@ -254,6 +322,7 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
         outcome: 'COMPATIBLE_AGREEMENT',
         reason: `Both sources record ${a.value.start_bac}–${a.value.end_bac} BAC.`,
         a, b, normalized_a: `${a.value.start_bac}–${a.value.end_bac} BAC`, normalized_b: `${b.value.start_bac}–${b.value.end_bac} BAC`,
+        tolerance_basis: 'EXACT_OR_FLOAT_EPSILON',
       };
     }
     return {
@@ -267,7 +336,7 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
     const point = a.value.type === 'integer_bac' ? a.value.value : (b.value as { type: 'integer_bac'; value: number }).value;
     const span = a.value.type === 'bac_interval' ? a.value : (b.value as { type: 'bac_interval'; start_bac: number; end_bac: number });
     if (span.start_bac === point && span.end_bac === point) {
-      return { outcome: 'COMPATIBLE_AGREEMENT', reason: `Point year ${point} BAC matches degenerate interval.`, a, b };
+      return { outcome: 'COMPATIBLE_AGREEMENT', reason: `Point year ${point} BAC matches degenerate interval.`, a, b, tolerance_basis: 'EXACT_OR_FLOAT_EPSILON' };
     }
     return {
       outcome: isAuthoritativeProductionCanon(a) && isAuthoritativeProductionCanon(b) ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY',
@@ -277,8 +346,8 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
   }
 
   if (a.value.type === 'number' && b.value.type === 'number') {
-    const na = normalizeNumeric(a.value.value, a.unit, a.predicate, a.currency);
-    const nb = normalizeNumeric(b.value.value, b.unit, b.predicate, b.currency);
+    const na = normalizeNumeric(a.value.value, a.unit, a.predicate, aCur ?? undefined);
+    const nb = normalizeNumeric(b.value.value, b.unit, b.predicate, bCur ?? undefined);
     if (!na || !nb || na.canonicalUnit !== nb.canonicalUnit) {
       return { outcome: 'INCOMPATIBLE_UNIT', reason: `Incompatible or unsupported units (${a.unit} vs ${b.unit}).`, a, b };
     }
@@ -286,19 +355,21 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
     if (cmp.equal) {
       return {
         outcome: 'COMPATIBLE_AGREEMENT',
-        reason: `Equivalent values within justified source tolerance (${na.value} ${na.canonicalUnit} vs ${nb.value} ${nb.canonicalUnit}; tol=${cmp.tolerance}).`,
+        reason: `Equivalent values within justified source tolerance (${na.value} ${na.canonicalUnit} vs ${nb.value} ${nb.canonicalUnit}; basis=${cmp.basis}, tol=${cmp.tolerance}).`,
         a, b, normalized_a: `${na.value} ${na.canonicalUnit}`, normalized_b: `${nb.value} ${nb.canonicalUnit}`,
+        tolerance_basis: cmp.basis,
       };
     }
     return {
       outcome: isAuthoritativeProductionCanon(a) && isAuthoritativeProductionCanon(b) ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY',
-      reason: `Authoritative sources disagree beyond justified tolerance (${cmp.tolerance}): ${na.value} ${na.canonicalUnit} vs ${nb.value} ${nb.canonicalUnit}.`,
+      reason: `Authoritative sources disagree beyond justified tolerance (${cmp.basis}, tol=${cmp.tolerance}): ${na.value} ${na.canonicalUnit} vs ${nb.value} ${nb.canonicalUnit}.`,
       a, b, normalized_a: `${na.value} ${na.canonicalUnit}`, normalized_b: `${nb.value} ${nb.canonicalUnit}`,
+      tolerance_basis: cmp.basis,
     };
   }
 
   if (a.value.type === 'path' && b.value.type === 'path') {
-    if (a.value.value === b.value.value) return { outcome: 'COMPATIBLE_AGREEMENT', reason: `Both cite ${a.value.value}.`, a, b };
+    if (a.value.value === b.value.value) return { outcome: 'COMPATIBLE_AGREEMENT', reason: `Both cite ${a.value.value}.`, a, b, tolerance_basis: 'EXACT_OR_FLOAT_EPSILON' };
     return {
       outcome: isAuthoritativeProductionCanon(a) && isAuthoritativeProductionCanon(b) ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY',
       reason: `Conflicting declared paths (${a.value.value} vs ${b.value.value}).`,
@@ -311,7 +382,8 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v);
-const isCanonLabel = (v: unknown): boolean => typeof v === 'string' && /^C(\b|_|$)/.test(v);
+const NON_CANON_STATUS_RE = /(?:^|[^a-z])(provisional|deprecated|superseded|archived|proposed|draft|unratified|scenario|tentative)(?:$|[^a-z])/i;
+const isCanonLabel = (v: unknown): boolean => typeof v === 'string' && !NON_CANON_STATUS_RE.test(v) && /^C(\b|_|$)/.test(v);
 
 function canonicalUnitForFact(f: ComparableFact): string {
   if (f.value.type === 'number') {
@@ -864,6 +936,7 @@ interface ProfileTableInvariantIssue {
   title: string;
   line: number;
   quote: string;
+  operands: Array<{ line: number; quote: string }>;
   hypothesis: string;
   guidance: string;
 }
@@ -890,15 +963,32 @@ function extractCountryProfileFacts(
   let sawNccmPop = false;
   let sawNccmArea = false;
   let profilePopBillion: number | null = null;
+  let profilePopSource: { line: number; quote: string } | null = null;
   let profileLandMillionKm2: number | null = null;
+  let profileLandSource: { line: number; quote: string } | null = null;
   let tableKind: 'NONE' | 'MACRO' | 'ANCESTRY' | 'SURFACE' | 'HABITAT' = 'NONE';
   let tableRows: Array<{ label: string; key: string; pct: number; derived?: number | null; derivedDecimals?: number | null; line: number; quote: string }> = [];
   let tableTotalRow: { line: number; quote: string } | null = null;
 
+  const isEligibleCanonTable = (): boolean =>
+    snapshot.identity.side === 'production'
+    && (sectionCtx.status === 'CANON_OBSERVED' || sectionCtx.status === 'CANON_DERIVED')
+    && sectionCtx.framing === 'AUTHORITATIVE';
+
   const flushCompositionTable = () => {
+    if (!isEligibleCanonTable()) {
+      tableKind = 'NONE';
+      tableRows = [];
+      tableTotalRow = null;
+      return;
+    }
     if (tableKind === 'ANCESTRY' && tableRows.length === 6) {
       const sum = tableRows.reduce((s, r) => s + r.pct, 0);
       const anchor = tableTotalRow ?? tableRows[0]!;
+      const sumOperands = [
+        ...tableRows.map((r) => ({ line: r.line, quote: r.quote })),
+        ...(tableTotalRow ? [tableTotalRow] : []),
+      ];
       if (Math.abs(sum - 100) > SHARE_TOLERANCE) {
         invariants.push({
           key: `profile-ancestry-sum:${entity.id}:${path}`,
@@ -906,11 +996,12 @@ function extractCountryProfileFacts(
           title: `Primary ancestry shares in ${path} for ${entity.name} sum to ${Number(sum.toFixed(4))}%, expected 100%`,
           line: anchor.line,
           quote: anchor.quote,
-          hypothesis: `Six mutually exclusive primary ancestry shares in ${path} sum to ${sum}%, violating the 100% composition identity (±${SHARE_TOLERANCE}).`,
+          operands: sumOperands,
+          hypothesis: `Rule Σ ancestry_primary_pct = 100% (±${SHARE_TOLERANCE}): six mutually exclusive primary ancestry shares (${tableRows.map((r) => `${r.key}=${r.pct}%`).join(' + ')}) sum to ${sum}%.`,
           guidance: `Reconcile the six primary ancestry shares in ${path} so they close to 100%.`,
         });
       }
-      if (profilePopBillion !== null) {
+      if (profilePopBillion !== null && profilePopSource) {
         for (const r of tableRows) {
           if (r.derived === undefined || r.derived === null) continue;
           const expected = (profilePopBillion * r.pct) / 100;
@@ -922,7 +1013,8 @@ function extractCountryProfileFacts(
               title: `Derived primary ancestry headcount mismatch for ${entity.name} (${r.label}) in ${path}: ${r.derived}B vs expected ${expected.toFixed(3)}B`,
               line: r.line,
               quote: r.quote,
-              hypothesis: `Stated derived residents (${r.derived} billion) disagrees with national population (${profilePopBillion}B) × ${r.pct}% = ${expected.toFixed(4)} billion beyond display rounding (±${tol}).`,
+              operands: [profilePopSource, { line: r.line, quote: r.quote }],
+              hypothesis: `Rule derived_headcount = population × share / 100: stated ${r.derived}B disagrees with ${profilePopBillion}B × ${r.pct}% = ${expected.toFixed(4)}B beyond display rounding (±${tol}).`,
               guidance: `Synchronize derived resident headcounts with ${entity.name}'s Year 0 population and primary ancestry shares.`,
             });
           }
@@ -931,6 +1023,10 @@ function extractCountryProfileFacts(
     } else if (tableKind === 'SURFACE' && tableRows.length === 4) {
       const sum = tableRows.reduce((s, r) => s + r.pct, 0);
       const anchor = tableTotalRow ?? tableRows[0]!;
+      const sumOperands = [
+        ...tableRows.map((r) => ({ line: r.line, quote: r.quote })),
+        ...(tableTotalRow ? [tableTotalRow] : []),
+      ];
       if (Math.abs(sum - 100) > SHARE_TOLERANCE) {
         invariants.push({
           key: `profile-surface-sum:${entity.id}:${path}`,
@@ -938,11 +1034,12 @@ function extractCountryProfileFacts(
           title: `Terrestrial surface footprint shares in ${path} for ${entity.name} sum to ${Number(sum.toFixed(4))}%, expected 100%`,
           line: anchor.line,
           quote: anchor.quote,
-          hypothesis: `Four terrestrial surface footprint classes in ${path} sum to ${sum}%, violating the 100% land-area composition identity (±${SHARE_TOLERANCE}).`,
+          operands: sumOperands,
+          hypothesis: `Rule Σ land_surface_pct = 100% (±${SHARE_TOLERANCE}): four terrestrial surface footprint classes (${tableRows.map((r) => `${r.key}=${r.pct}%`).join(' + ')}) sum to ${sum}%.`,
           guidance: `Reconcile the terrestrial surface shares in ${path} so they close to 100%.`,
         });
       }
-      if (profileLandMillionKm2 !== null) {
+      if (profileLandMillionKm2 !== null && profileLandSource) {
         for (const r of tableRows) {
           if (r.derived === undefined || r.derived === null) continue;
           const expected = (profileLandMillionKm2 * r.pct) / 100;
@@ -954,7 +1051,8 @@ function extractCountryProfileFacts(
               title: `Derived terrestrial surface area mismatch for ${entity.name} (${r.label}) in ${path}: ${r.derived}M km² vs expected ${expected.toFixed(2)}M km²`,
               line: r.line,
               quote: r.quote,
-              hypothesis: `Stated derived terrestrial area (${r.derived} million km²) disagrees with land area (${profileLandMillionKm2}M km²) × ${r.pct}% = ${expected.toFixed(4)}M km².`,
+              operands: [profileLandSource, { line: r.line, quote: r.quote }],
+              hypothesis: `Rule derived_surface_area = land_area × share / 100: stated ${r.derived}M km² disagrees with ${profileLandMillionKm2}M km² × ${r.pct}% = ${expected.toFixed(4)}M km² beyond display rounding (±${tol}).`,
               guidance: `Synchronize derived surface areas with ${entity.name}'s terrestrial land area.`,
             });
           }
@@ -963,6 +1061,10 @@ function extractCountryProfileFacts(
     } else if (tableKind === 'HABITAT' && tableRows.length === 4) {
       const sum = tableRows.reduce((s, r) => s + r.pct, 0);
       const anchor = tableTotalRow ?? tableRows[0]!;
+      const sumOperands = [
+        ...tableRows.map((r) => ({ line: r.line, quote: r.quote })),
+        ...(tableTotalRow ? [tableTotalRow] : []),
+      ];
       if (Math.abs(sum - 100) > SHARE_TOLERANCE) {
         invariants.push({
           key: `profile-habitat-sum:${entity.id}:${path}`,
@@ -970,11 +1072,12 @@ function extractCountryProfileFacts(
           title: `Principal home habitat shares in ${path} for ${entity.name} sum to ${Number(sum.toFixed(4))}%, expected 100%`,
           line: anchor.line,
           quote: anchor.quote,
-          hypothesis: `Four principal home habitat classes in ${path} sum to ${sum}%, violating the 100% unique-resident habitat identity (±${SHARE_TOLERANCE}).`,
+          operands: sumOperands,
+          hypothesis: `Rule Σ principal_habitat_pct = 100% (±${SHARE_TOLERANCE}): four principal home habitat classes (${tableRows.map((r) => `${r.key}=${r.pct}%`).join(' + ')}) sum to ${sum}%.`,
           guidance: `Reconcile the principal habitat shares in ${path} so they close to 100%.`,
         });
       }
-      if (profilePopBillion !== null) {
+      if (profilePopBillion !== null && profilePopSource) {
         for (const r of tableRows) {
           if (r.derived === undefined || r.derived === null) continue;
           const expected = (profilePopBillion * r.pct) / 100;
@@ -986,7 +1089,8 @@ function extractCountryProfileFacts(
               title: `Derived principal habitat residents mismatch for ${entity.name} (${r.label}) in ${path}: ${r.derived}B vs expected ${expected.toFixed(2)}B`,
               line: r.line,
               quote: r.quote,
-              hypothesis: `Stated derived residents (${r.derived} billion) disagrees with unique usual residents (${profilePopBillion}B) × ${r.pct}% = ${expected.toFixed(4)} billion beyond display rounding (±${tol}).`,
+              operands: [profilePopSource, { line: r.line, quote: r.quote }],
+              hypothesis: `Rule derived_habitat_residents = unique_usual_residents × share / 100: stated ${r.derived}B disagrees with ${profilePopBillion}B × ${r.pct}% = ${expected.toFixed(4)}B beyond display rounding (±${tol}).`,
               guidance: `Synchronize derived habitat resident counts with ${entity.name}'s Year 0 population and principal habitat shares.`,
             });
           }
@@ -1249,6 +1353,7 @@ function extractCountryProfileFacts(
         const norm = normalizeNumeric(parsed, unit, 'national_population');
         if ((inNccmBlock || tableKind === 'MACRO') && temporal_ref === 'Year 0' && scope === 'national_resident_sentients' && norm) {
           profilePopBillion = norm.value;
+          profilePopSource = { line: lineNo, quote };
         }
         facts.push({
           ...baseFor(lineNo, quote, ctx),
@@ -1299,6 +1404,7 @@ function extractCountryProfileFacts(
         const norm = normalizeNumeric(parsed, unit, 'national_land_area');
         if ((inNccmBlock || tableKind === 'MACRO') && temporal_ref === 'Year 0' && norm) {
           profileLandMillionKm2 = norm.value;
+          profileLandSource = { line: lineNo, quote };
         }
         facts.push({
           ...baseFor(lineNo, quote, ctx),
@@ -1891,7 +1997,14 @@ function extractSentientPopulationFacts(
 /**
  * Complementary production-only NCCM mathematical invariants not already covered by `runQa()`
  * (reuses QA checks for population/GDP/GNI/ancestry/SDI-planet/growth/TFR/migration without duplication).
- * Never mixes production and remodeling inputs in any derivation.
+ *
+ * Governance guarantees:
+ *  - Strictly production-only: never mixes production and remodeling records.
+ *  - Canonical eligibility: excludes archived, superseded, provisional, proposed, draft, and scenario records.
+ *  - Complete operand evidence: every emitted verified invariant failure cites ALL input operands and
+ *    applicable source rule anchor in `verification_mode: 'EXACT_VALUE'` so every operand is independently
+ *    verified against the pinned JSON blob.
+ *  - Unknown is never zero: unassigned/null fields are excluded from assigned-only sums and labeled explicitly.
  */
 function runComplementaryNccmInvariants(
   production: SourceSnapshot,
@@ -1902,27 +2015,59 @@ function runComplementaryNccmInvariants(
   stats: StatisticsDataset,
 ): Array<Omit<NarrativeAuditFinding, 'id'> & { key: string }> {
   const out: Array<Omit<NarrativeAuditFinding, 'id'> & { key: string }> = [];
+  if (production.identity.side !== 'production') return out;
   const schemaVer = typeof doc.schema_version === 'string' ? doc.schema_version : '';
   const isV65Canon = /^NCCM-V6\.5/i.test(schemaVer);
-  const allCountries: Array<{ rec: Json; name: string; coll: 'countries_14' | 'countries_5' }> = [];
+  const datasetRatStatus = (doc.canon_ratification as Json | undefined)?.status;
+  const datasetCanonEligible = datasetRatStatus === undefined ? true : isCanonLabel(datasetRatStatus);
+  if (!datasetCanonEligible) return out;
+
+  const jsonExactPassage = (locator: string, value: unknown, unitSuffix = ''): NarrativePassageRef => ({
+    side: 'production',
+    repository: production.identity.repository,
+    commit_sha: production.identity.commit_sha,
+    path: datasetPath,
+    blob_sha: blobSha,
+    line: null,
+    locator,
+    quote: typeof value === 'string'
+      ? `${locator} = "${value}"`
+      : `${locator} = ${value}${unitSuffix ? ` ${unitSuffix}` : ''}`,
+    verification_mode: 'EXACT_VALUE',
+  });
+
+  const allCountries: Array<{ rec: Json; name: string; coll: 'countries_14' | 'countries_5'; canonicalEligible: boolean }> = [];
   for (const coll of ['countries_14', 'countries_5'] as const) {
     const list = doc[coll];
     if (!Array.isArray(list)) continue;
     for (const raw of list) {
-      if (isObj(raw) && typeof raw.name === 'string') allCountries.push({ rec: raw, name: raw.name, coll });
+      if (isObj(raw) && typeof raw.name === 'string') {
+        const recStatus = raw.canon_status;
+        const canonicalEligible = recStatus === undefined ? true : isCanonLabel(recStatus);
+        allCountries.push({ rec: raw, name: raw.name, coll, canonicalEligible });
+      }
     }
   }
 
-  for (const { rec, name, coll } of allCountries) {
+  const svc = isObj(doc.spatial_volumetric_canon) ? doc.spatial_volumetric_canon : null;
+  const datasetSpatialCanonEligible = svc && svc.status !== undefined ? isCanonLabel(svc.status) : true;
+
+  for (const { rec, name, coll, canonicalEligible } of allCountries) {
+    if (!canonicalEligible) continue;
     const entityId = `country:${slug(name)}`;
     // 1. National SDI 60% individual / 40% institutional composite invariant (only when NCCM V6.5 60/40 model applies).
     if (
       isV65Canon
-      && typeof rec.sdi === 'number' && typeof rec.sdi_individual_component === 'number' && typeof rec.sdi_institution_component === 'number'
+      && typeof rec.sdi === 'number' && Number.isFinite(rec.sdi)
+      && typeof rec.sdi_individual_component === 'number' && Number.isFinite(rec.sdi_individual_component)
+      && typeof rec.sdi_institution_component === 'number' && Number.isFinite(rec.sdi_institution_component)
     ) {
       const expected = rec.sdi_individual_component * 0.6 + rec.sdi_institution_component * 0.4;
+      // Source contract: national SDI composite is stated to 3 decimal places (half-ULP = 0.0005).
       if (Math.abs(rec.sdi - expected) > 5e-4) {
-        const loc = `${coll}[${name}].sdi`;
+        const sdiLoc = `${coll}[${name}].sdi`;
+        const indLoc = `${coll}[${name}].sdi_individual_component`;
+        const instLoc = `${coll}[${name}].sdi_institution_component`;
         out.push({
           key: `nccm-sdi-components:${entityId}`,
           category: 'STATISTICAL_STORY_MISMATCH',
@@ -1930,13 +2075,14 @@ function runComplementaryNccmInvariants(
           severity: 'HIGH',
           title: `National SDI composite mismatch for ${name}: ${rec.sdi} vs 0.6×${rec.sdi_individual_component} + 0.4×${rec.sdi_institution_component} = ${expected.toFixed(4)}`,
           affected_entities: resolveAffectedEntity(entityId, entities, stats),
-          passages: [{
-            side: 'production', repository: production.identity.repository, commit_sha: production.identity.commit_sha,
-            path: datasetPath, blob_sha: blobSha, line: null, locator: loc,
-            quote: `${loc} = ${rec.sdi} scale 0–1`, verification_mode: 'EXACT_VALUE',
-          }],
-          conflict_hypothesis: `Under the documented NCCM V6.5 60/40 SDI weighting convention, 0.6 × individual (${rec.sdi_individual_component}) + 0.4 × institutional (${rec.sdi_institution_component}) = ${expected.toFixed(4)}, disagreeing with stated SDI ${rec.sdi}.`,
-          storytelling_context: 'Deterministic within-source mathematical model invariant.',
+          passages: [
+            jsonExactPassage(sdiLoc, rec.sdi, 'scale 0–1'),
+            jsonExactPassage(indLoc, rec.sdi_individual_component, 'scale 0–1'),
+            jsonExactPassage(instLoc, rec.sdi_institution_component, 'scale 0–1'),
+            jsonExactPassage('schema_version', schemaVer),
+          ],
+          conflict_hypothesis: `Rule (NCCM V6.5 60/40 SDI weighting, ±0.0005 3-decimal rounding): 0.6 × ${indLoc} (${rec.sdi_individual_component}) + 0.4 × ${instLoc} (${rec.sdi_institution_component}) = ${expected.toFixed(4)}, disagreeing with ${sdiLoc} (${rec.sdi}).`,
+          storytelling_context: 'Deterministic within-source mathematical model invariant with all input operands cited.',
           review_guidance: `Reconcile ${name}'s SDI components and composite score in ${datasetPath}.`,
           is_defect: true,
           evidence_mode: 'SINGLE_RECORD_INVARIANT',
@@ -1945,12 +2091,16 @@ function runComplementaryNccmInvariants(
     }
 
     // 2. Spatial 3D terrestrial surface and principal habitat 100% share closure invariants.
-    if (isObj(rec.spatial_3d_canon) && isCanonLabel(rec.spatial_3d_canon.status)) {
+    if (datasetSpatialCanonEligible && isObj(rec.spatial_3d_canon) && isCanonLabel(rec.spatial_3d_canon.status)) {
       const sp = rec.spatial_3d_canon;
       if (isObj(sp.land_surface_pct)) {
-        const vals = SURFACES.map((s) => sp.land_surface_pct && typeof (sp.land_surface_pct as Json)[s.key] === 'number' ? (sp.land_surface_pct as Json)[s.key] as number : null);
-        if (vals.every((v): v is number => v !== null)) {
-          const sum = vals.reduce((a, b) => a + b, 0);
+        const entries = SURFACES.map((s) => {
+          const val = (sp.land_surface_pct as Json)[s.key];
+          return { key: s.key, val: typeof val === 'number' && Number.isFinite(val) ? val : null };
+        });
+        // Never coerce null/missing share components to zero; evaluate closure only when all 4 classes are assigned.
+        if (entries.every((e) => e.val !== null)) {
+          const sum = entries.reduce((a, e) => a + (e.val as number), 0);
           if (Math.abs(sum - 100) > SHARE_TOLERANCE) {
             const loc = `${coll}[${name}].spatial_3d_canon.land_surface_pct`;
             out.push({
@@ -1960,13 +2110,9 @@ function runComplementaryNccmInvariants(
               severity: 'HIGH',
               title: `Spatial 3D terrestrial surface shares for ${name} sum to ${Number(sum.toFixed(4))}%, expected 100%`,
               affected_entities: resolveAffectedEntity(entityId, entities, stats),
-              passages: [{
-                side: 'production', repository: production.identity.repository, commit_sha: production.identity.commit_sha,
-                path: datasetPath, blob_sha: blobSha, line: null, locator: loc,
-                quote: `${loc}: terrestrial surface share sum = ${sum}% (expected 100%)`, verification_mode: 'DOCUMENT_REFERENCE',
-              }],
-              conflict_hypothesis: `Four terrestrial surface classes in ${loc} sum to ${sum}%, violating the 100% terrestrial footprint closure invariant (±${SHARE_TOLERANCE}).`,
-              storytelling_context: 'Deterministic terrestrial land-area composition invariant.',
+              passages: entries.map((e) => jsonExactPassage(`${loc}.${e.key}`, e.val, '%')),
+              conflict_hypothesis: `Rule Σ land_surface_pct = 100% (±${SHARE_TOLERANCE}): ${entries.map((e) => `${e.key}=${e.val}%`).join(' + ')} = ${sum}%.`,
+              storytelling_context: 'Deterministic terrestrial land-area composition invariant with all 4 operand shares cited.',
               review_guidance: `Reconcile land_surface_pct shares for ${name} so they sum to 100%.`,
               is_defect: true,
               evidence_mode: 'SINGLE_RECORD_INVARIANT',
@@ -1975,9 +2121,13 @@ function runComplementaryNccmInvariants(
         }
       }
       if (isObj(sp.principal_habitat_pct)) {
-        const vals = HABITATS.map((h) => sp.principal_habitat_pct && typeof (sp.principal_habitat_pct as Json)[h.key] === 'number' ? (sp.principal_habitat_pct as Json)[h.key] as number : null);
-        if (vals.every((v): v is number => v !== null)) {
-          const sum = vals.reduce((a, b) => a + b, 0);
+        const entries = HABITATS.map((h) => {
+          const val = (sp.principal_habitat_pct as Json)[h.key];
+          return { key: h.key, val: typeof val === 'number' && Number.isFinite(val) ? val : null };
+        });
+        // Never coerce null/missing habitat share components to zero.
+        if (entries.every((e) => e.val !== null)) {
+          const sum = entries.reduce((a, e) => a + (e.val as number), 0);
           if (Math.abs(sum - 100) > SHARE_TOLERANCE) {
             const loc = `${coll}[${name}].spatial_3d_canon.principal_habitat_pct`;
             out.push({
@@ -1987,13 +2137,9 @@ function runComplementaryNccmInvariants(
               severity: 'HIGH',
               title: `Spatial 3D principal habitat shares for ${name} sum to ${Number(sum.toFixed(4))}%, expected 100%`,
               affected_entities: resolveAffectedEntity(entityId, entities, stats),
-              passages: [{
-                side: 'production', repository: production.identity.repository, commit_sha: production.identity.commit_sha,
-                path: datasetPath, blob_sha: blobSha, line: null, locator: loc,
-                quote: `${loc}: principal habitat share sum = ${sum}% (expected 100%)`, verification_mode: 'DOCUMENT_REFERENCE',
-              }],
-              conflict_hypothesis: `Four principal home habitat classes in ${loc} sum to ${sum}%, violating the 100% unique-resident closure invariant (±${SHARE_TOLERANCE}).`,
-              storytelling_context: 'Deterministic unique-resident habitat composition invariant.',
+              passages: entries.map((e) => jsonExactPassage(`${loc}.${e.key}`, e.val, '%')),
+              conflict_hypothesis: `Rule Σ principal_habitat_pct = 100% (±${SHARE_TOLERANCE}): ${entries.map((e) => `${e.key}=${e.val}%`).join(' + ')} = ${sum}%.`,
+              storytelling_context: 'Deterministic unique-resident habitat composition invariant with all 4 operand shares cited.',
               review_guidance: `Reconcile principal_habitat_pct shares for ${name} so they sum to 100%.`,
               is_defect: true,
               evidence_mode: 'SINGLE_RECORD_INVARIANT',
@@ -2004,34 +2150,41 @@ function runComplementaryNccmInvariants(
     }
   }
 
-  // 3. Planetary terrestrial land area envelope accounting (when spatial_volumetric_canon declares envelope).
-  const svc = isObj(doc.spatial_volumetric_canon) ? doc.spatial_volumetric_canon : null;
+  // 3. Planetary terrestrial land area envelope accounting (strictly assigned canonical records; null/unassigned excluded, never treated as zero).
   const planet = isObj(doc.planet) ? doc.planet : null;
-  if (svc && planet && typeof svc.terrestrial_known_area_million_km2 === 'number' && typeof svc.unallocated_terrestrial_envelope_million_km2 === 'number' && typeof planet.land_area_million_km2 === 'number') {
-    const assignedSum = allCountries.reduce((s, c) => s + (typeof c.rec.land_area_million_km2 === 'number' ? c.rec.land_area_million_km2 : 0), 0);
-    if (Math.abs(assignedSum - svc.terrestrial_known_area_million_km2) > 1e-6) {
+  if (
+    svc && datasetSpatialCanonEligible && planet
+    && typeof svc.terrestrial_known_area_million_km2 === 'number' && Number.isFinite(svc.terrestrial_known_area_million_km2)
+    && typeof svc.unallocated_terrestrial_envelope_million_km2 === 'number' && Number.isFinite(svc.unallocated_terrestrial_envelope_million_km2)
+    && typeof planet.land_area_million_km2 === 'number' && Number.isFinite(planet.land_area_million_km2)
+  ) {
+    const canonicalCountries = allCountries.filter((c) => c.canonicalEligible);
+    const assignedCountries = canonicalCountries.filter((c) => typeof c.rec.land_area_million_km2 === 'number' && Number.isFinite(c.rec.land_area_million_km2));
+    const unassignedCount = canonicalCountries.length - assignedCountries.length;
+    const assignedSum = assignedCountries.reduce((s, c) => s + (c.rec.land_area_million_km2 as number), 0);
+    const areaFloatTol = 1e-9 * Math.max(1, Math.abs(svc.terrestrial_known_area_million_km2), Math.abs(assignedSum));
+    if (assignedCountries.length > 0 && Math.abs(assignedSum - svc.terrestrial_known_area_million_km2) > areaFloatTol) {
       out.push({
         key: 'nccm-spatial-known-area-sum',
         category: 'GEOGRAPHICAL_INCONSISTENCY',
         classification: 'VERIFIED_CONTRADICTION',
         severity: 'HIGH',
-        title: `Assigned national land areas sum to ${assignedSum}M km², disagreeing with spatial_volumetric_canon.terrestrial_known_area_million_km2 (${svc.terrestrial_known_area_million_km2}M km²)`,
+        title: `Assigned-only canonical national land areas (${assignedCountries.length} of ${canonicalCountries.length} assigned; ${unassignedCount} unassigned/null excluded) sum to ${assignedSum}M km², disagreeing with terrestrial_known_area_million_km2 (${svc.terrestrial_known_area_million_km2}M km²)`,
         affected_entities: resolveAffectedEntity('nar:world:asthortera', entities, stats),
-        passages: [{
-          side: 'production', repository: production.identity.repository, commit_sha: production.identity.commit_sha,
-          path: datasetPath, blob_sha: blobSha, line: null, locator: 'spatial_volumetric_canon.terrestrial_known_area_million_km2',
-          quote: `spatial_volumetric_canon.terrestrial_known_area_million_km2 = ${svc.terrestrial_known_area_million_km2} million km²`,
-          verification_mode: 'EXACT_VALUE',
-        }],
-        conflict_hypothesis: `Sum of assigned countries_14 + countries_5 land areas (${assignedSum}M km²) does not match spatial_volumetric_canon.terrestrial_known_area_million_km2 (${svc.terrestrial_known_area_million_km2}M km²).`,
-        storytelling_context: 'Deterministic planetary terrestrial land accounting invariant.',
-        review_guidance: 'Reconcile national land areas and terrestrial_known_area_million_km2.',
+        passages: [
+          jsonExactPassage('spatial_volumetric_canon.terrestrial_known_area_million_km2', svc.terrestrial_known_area_million_km2, 'million km²'),
+          ...assignedCountries.map((c) => jsonExactPassage(`${c.coll}[${c.name}].land_area_million_km2`, c.rec.land_area_million_km2, 'million km²')),
+        ],
+        conflict_hypothesis: `Rule Σ land_area_million_km2 (assigned canonical nations only; ${assignedCountries.length} assigned, ${unassignedCount} null/unassigned excluded and not treated as zero) = spatial_volumetric_canon.terrestrial_known_area_million_km2: computed sum ${assignedSum}M km² vs stated ${svc.terrestrial_known_area_million_km2}M km².`,
+        storytelling_context: 'Deterministic assigned-only planetary terrestrial land accounting invariant with every contributing nation operand cited.',
+        review_guidance: 'Reconcile assigned national land areas and spatial_volumetric_canon.terrestrial_known_area_million_km2.',
         is_defect: true,
         evidence_mode: 'SINGLE_RECORD_INVARIANT',
       });
     }
     const envTotal = svc.terrestrial_known_area_million_km2 + svc.unallocated_terrestrial_envelope_million_km2;
-    if (Math.abs(envTotal - planet.land_area_million_km2) > 1e-6) {
+    const envFloatTol = 1e-9 * Math.max(1, Math.abs(planet.land_area_million_km2), Math.abs(envTotal));
+    if (Math.abs(envTotal - planet.land_area_million_km2) > envFloatTol) {
       out.push({
         key: 'nccm-spatial-envelope-sum',
         category: 'GEOGRAPHICAL_INCONSISTENCY',
@@ -2039,14 +2192,13 @@ function runComplementaryNccmInvariants(
         severity: 'HIGH',
         title: `Terrestrial land envelope (${svc.terrestrial_known_area_million_km2} + ${svc.unallocated_terrestrial_envelope_million_km2} = ${envTotal}M km²) disagrees with planet.land_area_million_km2 (${planet.land_area_million_km2}M km²)`,
         affected_entities: resolveAffectedEntity('nar:world:asthortera', entities, stats),
-        passages: [{
-          side: 'production', repository: production.identity.repository, commit_sha: production.identity.commit_sha,
-          path: datasetPath, blob_sha: blobSha, line: null, locator: 'planet.land_area_million_km2',
-          quote: `planet.land_area_million_km2 = ${planet.land_area_million_km2} million km²`,
-          verification_mode: 'EXACT_VALUE',
-        }],
-        conflict_hypothesis: `Assigned terrestrial land (${svc.terrestrial_known_area_million_km2}M km²) plus unallocated envelope (${svc.unallocated_terrestrial_envelope_million_km2}M km²) equals ${envTotal}M km², disagreeing with planetary land area (${planet.land_area_million_km2}M km²).`,
-        storytelling_context: 'Deterministic planetary terrestrial area closure invariant.',
+        passages: [
+          jsonExactPassage('spatial_volumetric_canon.terrestrial_known_area_million_km2', svc.terrestrial_known_area_million_km2, 'million km²'),
+          jsonExactPassage('spatial_volumetric_canon.unallocated_terrestrial_envelope_million_km2', svc.unallocated_terrestrial_envelope_million_km2, 'million km²'),
+          jsonExactPassage('planet.land_area_million_km2', planet.land_area_million_km2, 'million km²'),
+        ],
+        conflict_hypothesis: `Rule terrestrial_known_area_million_km2 (${svc.terrestrial_known_area_million_km2}M km²) + unallocated_terrestrial_envelope_million_km2 (${svc.unallocated_terrestrial_envelope_million_km2}M km²) = planet.land_area_million_km2 (${planet.land_area_million_km2}M km²): computed sum ${envTotal}M km² disagrees.`,
+        storytelling_context: 'Deterministic planetary terrestrial area closure invariant with all three operands cited.',
         review_guidance: 'Reconcile spatial_volumetric_canon terrestrial envelope against planet.land_area_million_km2.',
         is_defect: true,
         evidence_mode: 'SINGLE_RECORD_INVARIANT',
@@ -2231,7 +2383,18 @@ export async function runFactConsistencyAudit(input: {
     const prof = extractCountryProfileFacts(production, { id: ent.id, name: ent.name, source_document: ent.source_document }, lines, entry.sha);
     facts.push(...prof.facts);
     extractionFailures.push(...prof.failures);
+    const docPath = ent.source_document;
     for (const inv of prof.invariants) {
+      const opPassages = (inv.operands.length > 0 ? inv.operands : [{ line: inv.line, quote: inv.quote }]).map((op) => ({
+        side: 'production' as const,
+        repository: production.identity.repository,
+        commit_sha: production.identity.commit_sha,
+        path: docPath,
+        blob_sha: entry.sha,
+        line: op.line,
+        locator: `${docPath}#L${op.line}`,
+        quote: op.quote,
+      }));
       findings.push({
         key: inv.key,
         category: inv.category,
@@ -2239,18 +2402,9 @@ export async function runFactConsistencyAudit(input: {
         severity: 'HIGH',
         title: inv.title,
         affected_entities: resolveAffectedEntity(ent.id, entities, stats),
-        passages: [{
-          side: 'production',
-          repository: production.identity.repository,
-          commit_sha: production.identity.commit_sha,
-          path: ent.source_document,
-          blob_sha: entry.sha,
-          line: inv.line,
-          locator: `${ent.source_document}#L${inv.line}`,
-          quote: inv.quote,
-        }],
+        passages: opPassages,
         conflict_hypothesis: inv.hypothesis,
-        storytelling_context: 'Deterministic within-document composition arithmetic invariant (strictly same-source, never mixed with remodeling).',
+        storytelling_context: 'Deterministic within-document composition arithmetic invariant (strictly same-source, all input operands cited, never mixed with remodeling).',
         review_guidance: inv.guidance,
         is_defect: true,
         evidence_mode: 'SINGLE_RECORD_INVARIANT',
@@ -2418,6 +2572,8 @@ export async function runFactConsistencyAudit(input: {
 
   const comparisons: FactComparisonResult[] = [];
   let agreements = 0;
+  let exactAgreements = 0;
+  let roundedAgreements = 0;
   let proposalComparisons = 0;
   let contradictions = 0;
   let potentialInconsistencies = 0;
@@ -2434,7 +2590,12 @@ export async function runFactConsistencyAudit(input: {
       for (let j = i + 1; j < group.length; j++) {
         const res = compareComparableFacts(group[i]!, group[j]!);
         comparisons.push(res);
-        if (res.outcome === 'COMPATIBLE_AGREEMENT') { agreements++; continue; }
+        if (res.outcome === 'COMPATIBLE_AGREEMENT') {
+          agreements++;
+          if (res.tolerance_basis === 'DISPLAY_ROUNDING' || res.tolerance_basis === 'SOURCE_CONTRACT_TOLERANCE') roundedAgreements++;
+          else exactAgreements++;
+          continue;
+        }
         if (res.outcome === 'REMODELING_PROPOSAL') { proposalComparisons++; continue; }
         if (res.outcome === 'INCOMPATIBLE_SCOPE' || res.outcome === 'INCOMPATIBLE_UNIT' || res.outcome === 'INCOMPATIBLE_MEASUREMENT') { incompatibleScopeOrUnits++; continue; }
         if (res.outcome === 'HISTORICAL_VARIATION' || res.outcome === 'HISTORICAL_SUPERSEDED') { historicalVariation++; continue; }
@@ -2480,28 +2641,61 @@ export async function runFactConsistencyAudit(input: {
   }
 
   const factsByPredicate: Record<string, number> = {};
+  const assignedFactsByPredicate: Record<string, number> = {};
+  const unknownFactsByPredicate: Record<string, number> = {};
   let extractedProductionFacts = 0;
   let extractedRemodelingFacts = 0;
+  let extractedAssignedFacts = 0;
+  let extractedUnknownFacts = 0;
   for (const f of facts) {
     factsByPredicate[f.predicate] = (factsByPredicate[f.predicate] ?? 0) + 1;
+    if (f.value.type === 'null_or_missing') {
+      extractedUnknownFacts++;
+      unknownFactsByPredicate[f.predicate] = (unknownFactsByPredicate[f.predicate] ?? 0) + 1;
+    } else {
+      extractedAssignedFacts++;
+      assignedFactsByPredicate[f.predicate] = (assignedFactsByPredicate[f.predicate] ?? 0) + 1;
+    }
     if (f.source_side === 'production') extractedProductionFacts++;
     else extractedRemodelingFacts++;
   }
+
+  const countCorpusDocs = (snap: SourceSnapshot | null | undefined): number => {
+    if (!snap) return 0;
+    let count = 0;
+    for (const [p, e] of snap.entries) {
+      if (e.type !== 'blob') continue;
+      if ((p.startsWith('content/') && p.endsWith('.md')) || (p.startsWith('data/') && p.endsWith('.json'))) count++;
+    }
+    return count;
+  };
+  const totalCorpusDocuments = countCorpusDocs(production) + countCorpusDocs(input.remodeling);
+  const populatedFactFamilies = PHASE_D2_FACT_FAMILIES.filter((p) => (factsByPredicate[p] ?? 0) > 0);
+  const populatedAssignedFactFamilies = PHASE_D2_FACT_FAMILIES.filter((p) => (assignedFactsByPredicate[p] ?? 0) > 0);
 
   return {
     facts,
     comparisons,
     findings,
     coverage: {
+      total_corpus_documents: totalCorpusDocuments,
       eligible_documents: eligibleDocs.size,
       inspected_documents: inspectedDocs.size,
       supported_fact_families: PHASE_D2_FACT_FAMILIES,
+      populated_fact_families: populatedFactFamilies,
+      populated_assigned_fact_families: populatedAssignedFactFamilies,
       extracted_production_facts: extractedProductionFacts,
       extracted_remodeling_facts: extractedRemodelingFacts,
+      extracted_assigned_facts: extractedAssignedFacts,
+      extracted_unknown_facts: extractedUnknownFacts,
       facts_by_predicate: factsByPredicate,
+      assigned_facts_by_predicate: assignedFactsByPredicate,
+      unknown_facts_by_predicate: unknownFactsByPredicate,
       facts_extracted: facts.length,
       pairs_compared: comparisons.length,
       agreements,
+      exact_agreements: exactAgreements,
+      rounded_agreements: roundedAgreements,
       proposal_comparisons: proposalComparisons,
       contradictions,
       potential_inconsistencies: potentialInconsistencies,

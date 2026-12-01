@@ -31,8 +31,9 @@ import {
   type FactConsistencyAuditOutput,
   type FactExtractionCoverage,
   type FactPredicate,
+  type ToleranceBasis,
 } from './fact-consistency.ts';
-import { inferSourcePrecision, normalizeNumericFact, withinJustifiedTolerance } from './numerical-contracts.ts';
+import { FLOAT_ABS_EPS, FLOAT_REL_EPS, inferSourcePrecision, normalizeNumericFact, withinJustifiedTolerance } from './numerical-contracts.ts';
 import { discoverCreativeOpportunities } from './opportunity-engine.ts';
 import { buildRefactoringPlans } from './refactor-engine.ts';
 import { buildRemodelingScenarios, buildSeedProposals, simulateNarrativeImpact } from './remodel-engine.ts';
@@ -61,6 +62,8 @@ export {
   inferSourcePrecision,
   normalizeNumericFact,
   withinJustifiedTolerance,
+  FLOAT_ABS_EPS,
+  FLOAT_REL_EPS,
   discoverCreativeOpportunities,
   buildRefactoringPlans,
   buildRemodelingScenarios,
@@ -76,6 +79,7 @@ export type {
   FactConsistencyAuditOutput,
   FactExtractionCoverage,
   FactPredicate,
+  ToleranceBasis,
 };
 
 export interface EvidenceViolation {
