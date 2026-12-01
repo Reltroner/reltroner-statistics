@@ -24,6 +24,7 @@ import type {
   NarrativeEntity,
   NarrativeFindingClassification,
   NarrativePassageRef,
+  NarrativeRelationship,
 } from '../../domain/creative.ts';
 import type { SourceSnapshot } from '../comparator.ts';
 import { codeUnitCompare } from '../canonical.ts';
@@ -32,6 +33,8 @@ import { NCCM_DATASET_PATH, slug } from '../observations.ts';
 import {
   EXPLICITLY_UNSUPPORTED_FORMATS,
   PHASE_D2_FACT_FAMILIES,
+  PHASE_D3_FACT_FAMILIES,
+  PHASE_D3_TEMPORAL_FAMILIES,
   inferSourcePrecision,
   normUnitKey,
   normalizeNumericFact,
@@ -39,14 +42,28 @@ import {
   type ExtendedFactPredicate,
   type ToleranceBasis,
 } from './numerical-contracts.ts';
+import {
+  compareNormalizedTemporalValues,
+  formatTemporalValue,
+  isCandidateCausalRelationship,
+  isVerifiedCausalRelationship,
+  isVerifiedTemporalRelationship,
+  normalizeCalendar,
+  type NormalizedTemporalValue,
+  type TemporalCalendar,
+  type TemporalPrecision,
+} from './temporal-contracts.ts';
+import { extractChronologyFacts, runChronologicalIntegrityChecks } from './chronology-checks.ts';
 
 export type FactPredicate = ExtendedFactPredicate;
-export { EXPLICITLY_UNSUPPORTED_FORMATS, PHASE_D2_FACT_FAMILIES };
+export { EXPLICITLY_UNSUPPORTED_FORMATS, PHASE_D2_FACT_FAMILIES, PHASE_D3_FACT_FAMILIES, PHASE_D3_TEMPORAL_FAMILIES };
 export type { ToleranceBasis };
 
 export type FactValue =
   | { type: 'integer_bac'; value: number }
   | { type: 'bac_interval'; start_bac: number; end_bac: number }
+  | { type: 'temporal'; temporal: NormalizedTemporalValue }
+  | { type: 'temporal_ordering'; earlier_entity_id: string; earlier_label: string; later_entity_id: string; later_label: string; strict: boolean }
   | { type: 'number'; value: number }
   | { type: 'path'; value: string }
   | { type: 'null_or_missing'; state: 'NULL' | 'MISSING' };
@@ -70,7 +87,7 @@ export interface ComparableFact {
   scope: string;
   /** Temporal reference (e.g. Year 0, 1010 BAC, SOVEREIGN_FOUNDATION, HISTORICAL_EVENT). */
   temporal_ref: string;
-  calendar: 'BAC' | 'NONE';
+  calendar: 'BAC' | TemporalCalendar;
   canon_status: EpistemicStatus;
   source_side: 'production' | 'remodeling';
   repository: string;
@@ -93,6 +110,18 @@ export interface ComparableFact {
   original_unit?: string;
   normalized_value?: number | null;
   normalized_unit?: string;
+  /** Phase D.3 temporal precision, provenance, and institutional continuity metadata (optional). */
+  temporal_precision?: TemporalPrecision;
+  original_date?: string;
+  temporal_actor_role?:
+    | 'PRE_FOUNDATION_ANCESTRAL'
+    | 'SOVEREIGN_STATE_ACTION'
+    | 'INSTITUTIONAL_ACTION'
+    | 'PREDECESSOR_INSTITUTION'
+    | 'SUCCESSOR_INSTITUTION'
+    | 'UNCERTAIN';
+  predecessor_entity_id?: string;
+  successor_entity_id?: string;
 }
 
 export type FactComparisonOutcome =
@@ -138,13 +167,25 @@ export interface FactExtractionCoverage {
   total_corpus_documents: number;
   eligible_documents: number;
   inspected_documents: number;
+  temporal_eligible_documents: number;
+  temporal_inspected_documents: number;
   supported_fact_families: readonly FactPredicate[];
+  supported_temporal_fact_families: readonly FactPredicate[];
   populated_fact_families: readonly FactPredicate[];
   populated_assigned_fact_families: readonly FactPredicate[];
   extracted_production_facts: number;
   extracted_remodeling_facts: number;
   extracted_assigned_facts: number;
   extracted_unknown_facts: number;
+  temporal_facts_by_precision: {
+    exact: number;
+    approximate: number;
+    bounded_range: number;
+    unknown: number;
+  };
+  verified_temporal_relationships: number;
+  declared_causal_relationships: number;
+  candidate_causal_relationships: number;
   facts_by_predicate: Record<string, number>;
   assigned_facts_by_predicate: Record<string, number>;
   unknown_facts_by_predicate: Record<string, number>;
@@ -188,10 +229,38 @@ function formatFactValue(f: ComparableFact): string {
   switch (f.value.type) {
     case 'integer_bac': return `${f.value.value} BAC`;
     case 'bac_interval': return `${f.value.start_bac}–${f.value.end_bac} BAC`;
+    case 'temporal': return formatTemporalValue(f.value.temporal);
+    case 'temporal_ordering': return `${f.value.earlier_label} ${f.value.strict ? '<' : '≤'} ${f.value.later_label}`;
     case 'number': return `${f.value.value} ${f.unit}`.trim();
     case 'path': return f.value.value;
     case 'null_or_missing': return f.value.state;
   }
+}
+
+function factToTemporal(f: ComparableFact): NormalizedTemporalValue | null {
+  if (f.value.type === 'temporal') return f.value.temporal;
+  if (f.value.type === 'integer_bac') {
+    const axis = f.value.value === 0 ? 0 : -f.value.value;
+    return {
+      calendar: normalizeCalendar(f.calendar),
+      precision: 'EXACT',
+      start_axis: axis,
+      end_axis: axis,
+      original_date: `${f.value.value} BAC`,
+    };
+  }
+  if (f.value.type === 'bac_interval') {
+    const inv = f.value.start_bac < f.value.end_bac;
+    return {
+      calendar: normalizeCalendar(f.calendar),
+      precision: 'EXACT',
+      start_axis: -(inv ? f.value.end_bac : f.value.start_bac),
+      end_axis: -(inv ? f.value.start_bac : f.value.end_bac),
+      original_date: `${f.value.start_bac}–${f.value.end_bac} BAC`,
+      ...(inv ? { inverted: true } : {}),
+    };
+  }
+  return null;
 }
 
 const REQUIRES_MONETARY_CONTEXT = new Set<FactPredicate>(['gdp_annual', 'gdp_per_capita']);
@@ -234,10 +303,18 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
   if (a.value.type === 'null_or_missing' || b.value.type === 'null_or_missing' || a.canon_status === 'INSUFFICIENT_DATA' || b.canon_status === 'INSUFFICIENT_DATA') {
     return { outcome: 'INSUFFICIENT_EVIDENCE', reason: 'At least one claim is unassigned, null or missing; absence is never treated as zero or a contradiction.', a, b };
   }
+  if (
+    (a.value.type === 'temporal' && a.value.temporal.precision === 'UNKNOWN')
+    || (b.value.type === 'temporal' && b.value.temporal.precision === 'UNKNOWN')
+  ) {
+    return { outcome: 'INSUFFICIENT_EVIDENCE', reason: 'At least one temporal claim has unknown or mythic/undated precision; absence of a date is never a contradiction.', a, b };
+  }
   if (a.predicate !== 'source_document_reference' && (!hasValidContext(a.temporal_ref) || !hasValidContext(b.temporal_ref))) {
     return { outcome: 'INSUFFICIENT_EVIDENCE', reason: 'Missing or unspecified temporal context on at least one claim; time-bound facts cannot be verified without a reference period.', a, b };
   }
-  if (a.calendar !== b.calendar) {
+  const calA = normalizeCalendar(a.calendar);
+  const calB = normalizeCalendar(b.calendar);
+  if (calA !== calB) {
     return { outcome: 'INCOMPATIBLE_MEASUREMENT', reason: `Incompatible calendar systems (${a.calendar} vs ${b.calendar}).`, a, b };
   }
   if (a.temporal_ref !== b.temporal_ref) {
@@ -345,6 +422,45 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
     };
   }
 
+  // Temporal values (Phase D.3 normalized BAC/AC, approximate, bounded ranges, and cross-compat with legacy integer_bac/bac_interval)
+  if (a.value.type === 'temporal' || b.value.type === 'temporal') {
+    const ta = factToTemporal(a);
+    const tb = factToTemporal(b);
+    if (!ta || !tb) {
+      return { outcome: 'INCOMPATIBLE_MEASUREMENT', reason: `Incompatible temporal representations (${a.value.type} vs ${b.value.type}).`, a, b };
+    }
+    const cmp = compareNormalizedTemporalValues(ta, tb);
+    const na = formatTemporalValue(ta);
+    const nb = formatTemporalValue(tb);
+    if (cmp.kind === 'INCOMPATIBLE_CALENDAR') {
+      return { outcome: 'INCOMPATIBLE_MEASUREMENT', reason: cmp.reason, a, b, normalized_a: na, normalized_b: nb };
+    }
+    if (cmp.kind === 'INSUFFICIENT_EVIDENCE') {
+      return { outcome: 'INSUFFICIENT_EVIDENCE', reason: cmp.reason, a, b, normalized_a: na, normalized_b: nb };
+    }
+    if (cmp.kind === 'EXACT_AGREEMENT') {
+      return {
+        outcome: 'COMPATIBLE_AGREEMENT',
+        reason: cmp.reason,
+        a, b, normalized_a: na, normalized_b: nb,
+        tolerance_basis: 'EXACT_OR_FLOAT_EPSILON',
+      };
+    }
+    if (cmp.kind === 'APPROXIMATE_COMPATIBLE') {
+      return {
+        outcome: 'COMPATIBLE_AGREEMENT',
+        reason: cmp.reason,
+        a, b, normalized_a: na, normalized_b: nb,
+        tolerance_basis: 'APPROXIMATE_TEMPORAL_ENVELOPE',
+      };
+    }
+    return {
+      outcome: isAuthoritativeProductionCanon(a) && isAuthoritativeProductionCanon(b) ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY',
+      reason: cmp.reason,
+      a, b, normalized_a: na, normalized_b: nb,
+    };
+  }
+
   if (a.value.type === 'number' && b.value.type === 'number') {
     const na = normalizeNumeric(a.value.value, a.unit, a.predicate, aCur ?? undefined);
     const nb = normalizeNumeric(b.value.value, b.unit, b.predicate, bCur ?? undefined);
@@ -390,6 +506,9 @@ function canonicalUnitForFact(f: ComparableFact): string {
     const norm = normalizeNumeric(f.value.value, f.unit, f.predicate, f.currency);
     return norm ? norm.canonicalUnit : normUnitKey(f.unit);
   }
+  if (f.value.type === 'integer_bac' || f.value.type === 'bac_interval' || f.value.type === 'temporal' || f.value.type === 'temporal_ordering') {
+    return normalizeCalendar(f.calendar);
+  }
   return f.unit;
 }
 
@@ -398,6 +517,8 @@ function canonicalClaimToken(f: ComparableFact): string {
   let valToken: string;
   if (f.value.type === 'integer_bac') valToken = `${f.value.value}BAC`;
   else if (f.value.type === 'bac_interval') valToken = `${f.value.start_bac}-${f.value.end_bac}BAC`;
+  else if (f.value.type === 'temporal') valToken = `${f.value.temporal.calendar}:${f.value.temporal.precision}:${f.value.temporal.start_axis ?? 'null'}..${f.value.temporal.end_axis ?? 'null'}`;
+  else if (f.value.type === 'temporal_ordering') valToken = `${f.value.earlier_entity_id}${f.value.strict ? '<' : '<='}${f.value.later_entity_id}`;
   else if (f.value.type === 'number') {
     const norm = normalizeNumeric(f.value.value, f.unit, f.predicate, f.currency);
     valToken = norm ? `${Number(norm.value.toPrecision(10))}|${norm.canonicalUnit}` : `${f.value.value}|${normUnitKey(f.unit)}`;
@@ -2249,7 +2370,20 @@ function categoryForPredicate(predicate: FactPredicate): NarrativeAuditCategory 
   switch (predicate) {
     case 'sovereign_foundation_year':
     case 'event_date_bac':
+    case 'predecessor_institutional_formation':
+    case 'event_commencement':
+    case 'event_conclusion':
+    case 'event_interval':
+    case 'treaty_signing_date':
+    case 'treaty_ratification_date':
+    case 'treaty_effective_date':
+    case 'institution_establishment':
+    case 'institution_dissolution':
+    case 'institution_succession':
+    case 'era_boundary':
       return 'CHRONOLOGICAL_CONTRADICTION';
+    case 'temporal_prerequisite':
+      return 'IMPOSSIBLE_EVENT_ORDERING';
     case 'national_land_area':
     case 'terrestrial_surface_share':
     case 'principal_habitat_share':
@@ -2266,6 +2400,18 @@ function predicateLabel(predicate: FactPredicate): string {
   switch (predicate) {
     case 'sovereign_foundation_year': return 'sovereign foundation year';
     case 'event_date_bac': return 'historical event date';
+    case 'predecessor_institutional_formation': return 'predecessor institutional formation date';
+    case 'event_commencement': return 'historical event commencement date';
+    case 'event_conclusion': return 'historical event conclusion date';
+    case 'event_interval': return 'historical event interval';
+    case 'treaty_signing_date': return 'treaty signing date';
+    case 'treaty_ratification_date': return 'treaty ratification date';
+    case 'treaty_effective_date': return 'treaty effective date';
+    case 'institution_establishment': return 'institutional establishment date';
+    case 'institution_dissolution': return 'institutional dissolution date';
+    case 'institution_succession': return 'institutional succession date';
+    case 'era_boundary': return 'historical era boundary';
+    case 'temporal_prerequisite': return 'chronological prerequisite';
     case 'national_population': return 'Year 0 national population';
     case 'national_land_area': return 'national terrestrial land area';
     case 'source_document_reference': return 'declared source document';
@@ -2309,6 +2455,7 @@ export async function runFactConsistencyAudit(input: {
   remodeling?: SourceSnapshot | null;
   stats: StatisticsDataset;
   entities: readonly NarrativeEntity[];
+  relationships?: readonly NarrativeRelationship[];
 }): Promise<FactConsistencyAuditOutput> {
   const { production, stats, entities } = input;
   const datasetPath = stats.dataset_path || NCCM_DATASET_PATH;
@@ -2319,6 +2466,8 @@ export async function runFactConsistencyAudit(input: {
   const countryCollections = new Map<string, 'countries_14' | 'countries_5'>();
   const eligibleDocs = new Set<string>();
   const inspectedDocs = new Set<string>();
+  const temporalEligibleDocs = new Set<string>();
+  const temporalInspectedDocs = new Set<string>();
 
   // 1. Structured NCCM JSON anchors from production snapshot (and remodeling as PROPOSED for non-defect comparison).
   const prodNccmEntry = production.entries.get(datasetPath);
@@ -2520,6 +2669,32 @@ export async function runFactConsistencyAudit(input: {
     }
   }
 
+  // 5d. Phase D.3 historical chronology extraction (timeline epochs, wars, treaties, institutions, prerequisites)
+  // across production and optional remodeling snapshots. Deduplicate facts citing identical (side, path, locator, entity, predicate, scope).
+  const existingFactSlots = new Set(facts.map((f) => `${f.source_side}|${f.path}|${f.locator}|${f.entity_id}|${f.predicate}|${f.scope}`));
+  const addChronology = (res: { facts: ComparableFact[]; eligibleDocs: string[]; inspectedDocs: string[] }) => {
+    for (const d of res.eligibleDocs) { eligibleDocs.add(d); temporalEligibleDocs.add(d); }
+    for (const d of res.inspectedDocs) { inspectedDocs.add(d); temporalInspectedDocs.add(d); }
+    for (const f of res.facts) {
+      const slot = `${f.source_side}|${f.path}|${f.locator}|${f.entity_id}|${f.predicate}|${f.scope}`;
+      if (existingFactSlots.has(slot)) continue;
+      existingFactSlots.add(slot);
+      facts.push(f);
+    }
+  };
+  addChronology(await extractChronologyFacts(production, stats));
+  if (input.remodeling) {
+    addChronology(await extractChronologyFacts(input.remodeling, stats));
+  }
+  // 5e. Phase D.3 relational chronology checks (inverted intervals, treaty sequence, before/after prerequisites,
+  // strict temporal ordering cycles, and institutional establishment/dissolution boundaries).
+  // Filter out duplicate inverted-heading findings already emitted by step 3 for TIMELINE_DOC_PATH.
+  const existingInvKeys = new Set(findings.filter((f) => f.key.startsWith('timeline-inverted-heading:')).map((f) => f.passages[0]?.locator ?? ''));
+  for (const cf of runChronologicalIntegrityChecks({ facts, entities, stats })) {
+    if (cf.key.startsWith('chrono-inverted-interval:') && existingInvKeys.has(cf.passages[0]?.locator ?? '')) continue;
+    findings.push(cf);
+  }
+
   // 6. Report extraction failures explicitly as INSUFFICIENT_EVIDENCE (never silently claim resolution).
   for (const fail of extractionFailures) {
     findings.push({
@@ -2563,7 +2738,7 @@ export async function runFactConsistencyAudit(input: {
   };
   const grouped = new Map<string, ComparableFact[]>();
   for (const f of facts) {
-    if (f.predicate === 'source_document_reference') continue;
+    if (f.predicate === 'source_document_reference' || f.predicate === 'temporal_prerequisite') continue;
     const gk = `${f.entity_id}|${f.predicate}|${groupSubkey(f)}`;
     const list = grouped.get(gk) ?? [];
     list.push(f);
@@ -2592,7 +2767,11 @@ export async function runFactConsistencyAudit(input: {
         comparisons.push(res);
         if (res.outcome === 'COMPATIBLE_AGREEMENT') {
           agreements++;
-          if (res.tolerance_basis === 'DISPLAY_ROUNDING' || res.tolerance_basis === 'SOURCE_CONTRACT_TOLERANCE') roundedAgreements++;
+          if (
+            res.tolerance_basis === 'DISPLAY_ROUNDING'
+            || res.tolerance_basis === 'SOURCE_CONTRACT_TOLERANCE'
+            || res.tolerance_basis === 'APPROXIMATE_TEMPORAL_ENVELOPE'
+          ) roundedAgreements++;
           else exactAgreements++;
           continue;
         }
@@ -2643,22 +2822,41 @@ export async function runFactConsistencyAudit(input: {
   const factsByPredicate: Record<string, number> = {};
   const assignedFactsByPredicate: Record<string, number> = {};
   const unknownFactsByPredicate: Record<string, number> = {};
+  const temporalPredSet = new Set<string>(PHASE_D3_TEMPORAL_FAMILIES);
+  const temporalByPrecision = { exact: 0, approximate: 0, bounded_range: 0, unknown: 0 };
   let extractedProductionFacts = 0;
   let extractedRemodelingFacts = 0;
   let extractedAssignedFacts = 0;
   let extractedUnknownFacts = 0;
   for (const f of facts) {
     factsByPredicate[f.predicate] = (factsByPredicate[f.predicate] ?? 0) + 1;
-    if (f.value.type === 'null_or_missing') {
+    const isUnknown = f.value.type === 'null_or_missing'
+      || (f.value.type === 'temporal' && f.value.temporal.precision === 'UNKNOWN');
+    if (isUnknown) {
       extractedUnknownFacts++;
       unknownFactsByPredicate[f.predicate] = (unknownFactsByPredicate[f.predicate] ?? 0) + 1;
     } else {
       extractedAssignedFacts++;
       assignedFactsByPredicate[f.predicate] = (assignedFactsByPredicate[f.predicate] ?? 0) + 1;
     }
+    if (temporalPredSet.has(f.predicate)) {
+      if (isUnknown) temporalByPrecision.unknown++;
+      else if (f.value.type === 'temporal') {
+        if (f.value.temporal.precision === 'APPROXIMATE') temporalByPrecision.approximate++;
+        else if (f.value.temporal.precision === 'BOUNDED_RANGE') temporalByPrecision.bounded_range++;
+        else temporalByPrecision.exact++;
+      } else {
+        temporalByPrecision.exact++;
+      }
+    }
     if (f.source_side === 'production') extractedProductionFacts++;
     else extractedRemodelingFacts++;
   }
+
+  const rels = input.relationships ?? [];
+  const verifiedTemporalRels = rels.filter((r) => isVerifiedTemporalRelationship(r)).length;
+  const declaredCausalRels = rels.filter((r) => isVerifiedCausalRelationship(r)).length;
+  const candidateCausalRels = rels.filter((r) => isCandidateCausalRelationship(r)).length;
 
   const countCorpusDocs = (snap: SourceSnapshot | null | undefined): number => {
     if (!snap) return 0;
@@ -2670,8 +2868,8 @@ export async function runFactConsistencyAudit(input: {
     return count;
   };
   const totalCorpusDocuments = countCorpusDocs(production) + countCorpusDocs(input.remodeling);
-  const populatedFactFamilies = PHASE_D2_FACT_FAMILIES.filter((p) => (factsByPredicate[p] ?? 0) > 0);
-  const populatedAssignedFactFamilies = PHASE_D2_FACT_FAMILIES.filter((p) => (assignedFactsByPredicate[p] ?? 0) > 0);
+  const populatedFactFamilies = PHASE_D3_FACT_FAMILIES.filter((p) => (factsByPredicate[p] ?? 0) > 0);
+  const populatedAssignedFactFamilies = PHASE_D3_FACT_FAMILIES.filter((p) => (assignedFactsByPredicate[p] ?? 0) > 0);
 
   return {
     facts,
@@ -2681,13 +2879,20 @@ export async function runFactConsistencyAudit(input: {
       total_corpus_documents: totalCorpusDocuments,
       eligible_documents: eligibleDocs.size,
       inspected_documents: inspectedDocs.size,
-      supported_fact_families: PHASE_D2_FACT_FAMILIES,
+      temporal_eligible_documents: temporalEligibleDocs.size,
+      temporal_inspected_documents: temporalInspectedDocs.size,
+      supported_fact_families: PHASE_D3_FACT_FAMILIES,
+      supported_temporal_fact_families: PHASE_D3_TEMPORAL_FAMILIES,
       populated_fact_families: populatedFactFamilies,
       populated_assigned_fact_families: populatedAssignedFactFamilies,
       extracted_production_facts: extractedProductionFacts,
       extracted_remodeling_facts: extractedRemodelingFacts,
       extracted_assigned_facts: extractedAssignedFacts,
       extracted_unknown_facts: extractedUnknownFacts,
+      temporal_facts_by_precision: temporalByPrecision,
+      verified_temporal_relationships: verifiedTemporalRels,
+      declared_causal_relationships: declaredCausalRels,
+      candidate_causal_relationships: candidateCausalRels,
       facts_by_predicate: factsByPredicate,
       assigned_facts_by_predicate: assignedFactsByPredicate,
       unknown_facts_by_predicate: unknownFactsByPredicate,

@@ -22,6 +22,8 @@ import { classifyPreFoundationEventRole, runNarrativeAudit } from './audit-engin
 import {
   EXPLICITLY_UNSUPPORTED_FORMATS,
   PHASE_D2_FACT_FAMILIES,
+  PHASE_D3_FACT_FAMILIES,
+  PHASE_D3_TEMPORAL_FAMILIES,
   compareComparableFacts,
   extractNccmFacts,
   runFactConsistencyAudit,
@@ -34,6 +36,31 @@ import {
   type ToleranceBasis,
 } from './fact-consistency.ts';
 import { FLOAT_ABS_EPS, FLOAT_REL_EPS, inferSourcePrecision, normalizeNumericFact, withinJustifiedTolerance } from './numerical-contracts.ts';
+import {
+  EXPLICITLY_UNSUPPORTED_TEMPORAL_FORMATS,
+  acYearToAxis,
+  bacYearToAxis,
+  checkTemporalOverlap,
+  classifyTemporalVsCausalLink,
+  compareNormalizedTemporalValues,
+  detectStrictTemporalCycles,
+  formatAxisYear,
+  formatTemporalValue,
+  hasExplicitCausalStatement,
+  normalizeCalendar,
+  parseBacAcExpression,
+  type EpistemicRelationCategory,
+  type NormalizedTemporalValue,
+  type StrictTemporalEdge,
+  type TemporalCalendar,
+  type TemporalComparisonKind,
+  type TemporalComparisonResult,
+  type TemporalCycle,
+  type TemporalFactPredicate,
+  type TemporalOverlapKind,
+  type TemporalPrecision,
+} from './temporal-contracts.ts';
+import { extractChronologyFacts, runChronologicalIntegrityChecks } from './chronology-checks.ts';
 import { discoverCreativeOpportunities } from './opportunity-engine.ts';
 import { buildRefactoringPlans } from './refactor-engine.ts';
 import { buildRemodelingScenarios, buildSeedProposals, simulateNarrativeImpact } from './remodel-engine.ts';
@@ -47,23 +74,43 @@ import { getAiAdapterStatus, generateDeterministicIdeation } from './ai-adapter.
  *        Gini, real GDP growth, TFR, life expectancy/mortality, primary ancestry shares, terrestrial surface
  *        shares, principal habitat shares, spatial volume, source-precision rounding tolerances, and
  *        complementary composition/macro invariants).
+ * 2.3.0: Phase D.3 chronology and causal timeline integrity (BAC/AC calendar normalization, approximate/bounded/
+ *        unknown temporal precision, incompatible calendar isolation, treaty signing/ratification/effective sequence,
+ *        institutional establishment/predecessor/dissolution checks, verified before/after prerequisites, strict
+ *        temporal ordering cycle detection, and strict temporal-vs-causal relationship governance).
  */
-export const CREATIVE_RULES_VERSION = '2.2.0';
+export const CREATIVE_RULES_VERSION = '2.3.0';
 
 export {
   EXPLICITLY_UNSUPPORTED_FORMATS,
+  EXPLICITLY_UNSUPPORTED_TEMPORAL_FORMATS,
   PHASE_D2_FACT_FAMILIES,
+  PHASE_D3_FACT_FAMILIES,
+  PHASE_D3_TEMPORAL_FAMILIES,
   extractNarrativeKnowledge,
   runNarrativeAudit,
   classifyPreFoundationEventRole,
   compareComparableFacts,
   extractNccmFacts,
+  extractChronologyFacts,
+  runChronologicalIntegrityChecks,
   runFactConsistencyAudit,
   inferSourcePrecision,
   normalizeNumericFact,
   withinJustifiedTolerance,
   FLOAT_ABS_EPS,
   FLOAT_REL_EPS,
+  acYearToAxis,
+  bacYearToAxis,
+  checkTemporalOverlap,
+  classifyTemporalVsCausalLink,
+  compareNormalizedTemporalValues,
+  detectStrictTemporalCycles,
+  formatAxisYear,
+  formatTemporalValue,
+  hasExplicitCausalStatement,
+  normalizeCalendar,
+  parseBacAcExpression,
   discoverCreativeOpportunities,
   buildRefactoringPlans,
   buildRemodelingScenarios,
@@ -74,11 +121,21 @@ export {
 };
 export type {
   ComparableFact,
+  EpistemicRelationCategory,
   FactComparisonOutcome,
   FactComparisonResult,
   FactConsistencyAuditOutput,
   FactExtractionCoverage,
   FactPredicate,
+  NormalizedTemporalValue,
+  StrictTemporalEdge,
+  TemporalCalendar,
+  TemporalComparisonKind,
+  TemporalComparisonResult,
+  TemporalCycle,
+  TemporalFactPredicate,
+  TemporalOverlapKind,
+  TemporalPrecision,
   ToleranceBasis,
 };
 
@@ -189,6 +246,14 @@ export async function verifyCreativeEvidence(
     for (const id of [r.source_id, r.target_id]) if (!entityIds.has(id)) violations.push({ code: 'DANGLING_REFERENCE', where: `relationship ${r.id}`, detail: id });
     if (r.source_side === 'remodeling' && r.verification === 'VERIFIED_SOURCE_GROUNDED') violations.push({ code: 'AUTHORITY_PROMOTION', where: `relationship ${r.id}`, detail: 'A remodeling-only relationship is marked source-verified canon' });
     if (r.verification !== 'CANDIDATE_HYPOTHESIS' && (r.type === 'CAUSES_CANDIDATE' || r.causal_class === 'CO_OCCURRENCE_ONLY') && r.type !== 'APPEARS_IN') violations.push({ code: 'UNSUPPORTED_VERIFIED_LINK', where: `relationship ${r.id}`, detail: `${r.type} from a co-occurrence cannot be verified` });
+    const causalEval = classifyTemporalVsCausalLink(r);
+    if (!causalEval.valid) {
+      violations.push({
+        code: 'UNSUPPORTED_VERIFIED_LINK',
+        where: `relationship ${r.id}`,
+        detail: causalEval.violation_reason ?? `${r.type} violates temporal/causal epistemic governance`,
+      });
+    }
   }
   const claimSlot = (p: NarrativePassageRef): string => (
     p.path.endsWith('.json')
@@ -227,8 +292,16 @@ export async function verifyCreativeEvidence(
       const contexts = f.passages.map((p) => p.claim_context).filter((c): c is NonNullable<NarrativePassageRef['claim_context']> => !!c);
       if (contexts.length >= 2) {
         const firstCtx = contexts[0]!;
+        const isBacUnit = (u: string) => u === 'BAC' || u === 'BAC_AC';
+        const isTemporalPred = (p: string) => (PHASE_D3_TEMPORAL_FAMILIES as readonly string[]).includes(p);
         const isRelationalEventOrder = f.category === 'IMPOSSIBLE_EVENT_ORDERING'
-          && contexts.every((c) => c.entity_id === firstCtx.entity_id && c.unit === 'BAC' && (c.predicate === 'event_date_bac' || c.predicate === 'sovereign_foundation_year'));
+          && contexts.every((c) => isBacUnit(c.unit) && isTemporalPred(c.predicate))
+          && (
+            // Same-entity event vs foundation / establishment / dissolution / treaty sequence
+            contexts.every((c) => c.entity_id === firstCtx.entity_id)
+            // Multi-entity prerequisite violation or strict temporal cycle backed by at least one temporal_prerequisite passage
+            || contexts.some((c) => c.predicate === 'temporal_prerequisite')
+          );
         const sameComparableContext = contexts.every(
           (c) =>
             c.entity_id === firstCtx.entity_id

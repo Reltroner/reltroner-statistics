@@ -245,8 +245,8 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
     }
   }
 
-  // 2. Generalized Phase D.1 cross-document fact consistency & structured reference integrity checks.
-  const factAudit = await runFactConsistencyAudit({ production, remodeling, stats, entities });
+  // 2. Generalized Phases D.1–D.3 cross-document fact, numerical & chronology consistency checks.
+  const factAudit = await runFactConsistencyAudit({ production, remodeling, stats, entities, relationships: input.relationships });
   for (const f of factAudit.findings) push(f);
 
   // 2b. Verify Reltronland (1125 BAC) & Depcutland (1121 BAC) bilateral dossier agreement.
