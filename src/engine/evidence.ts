@@ -81,7 +81,15 @@ export async function findPassage(snapshot: SourceSnapshot, path: string, patter
 }
 
 export type PassageCheck = 'VERIFIED' | 'SOURCE_MISSING' | 'BLOB_MISMATCH' | 'LINE_OUT_OF_RANGE' | 'QUOTE_NOT_AT_LINE';
-export type JsonCitationCheck = 'VERIFIED' | 'SOURCE_MISSING' | 'BLOB_MISMATCH' | 'JSON_LINE_QUOTE' | 'JSON_POINTER_UNRESOLVED' | 'JSON_VALUE_MISMATCH';
+export type JsonCitationMode = 'DOCUMENT_REFERENCE' | 'EXACT_VALUE';
+export type JsonCitationCheck =
+  | 'VERIFIED'
+  | 'SOURCE_MISSING'
+  | 'BLOB_MISMATCH'
+  | 'JSON_LINE_QUOTE'
+  | 'JSON_POINTER_UNRESOLVED'
+  | 'JSON_POINTER_AMBIGUOUS'
+  | 'JSON_VALUE_MISMATCH';
 
 /** Parsed JSON blob from a pinned snapshot, cached per snapshot and path. */
 export function readJsonBlob(snapshot: SourceSnapshot, path: string): Promise<{ ok: true; value: unknown } | { ok: false }> {
@@ -103,7 +111,7 @@ export function readJsonBlob(snapshot: SourceSnapshot, path: string): Promise<{ 
 
 export type JsonPointerResult =
   | { found: true; value: unknown; wildcard?: boolean }
-  | { found: false; reason: string };
+  | { found: false; reason: string; ambiguous?: boolean };
 
 function splitDottedLocator(locator: string): string[] {
   const parts: string[] = [];
@@ -189,13 +197,14 @@ export function resolveJsonPointer(doc: unknown, rawLocator: string): JsonPointe
         if (idx < 0 || idx >= arr.length) return { found: false, reason: `Array index ${idx} out of bounds in ${locator}` };
         cur = arr[idx];
       } else {
-        const match = arr.find((item) => {
+        const matches = arr.filter((item) => {
           if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
           const obj = item as Record<string, unknown>;
           return obj.name === selector || obj.code === selector || obj.id === selector;
         });
-        if (match === undefined) return { found: false, reason: `Selector "${selector}" not found in "${prop}" (${locator})` };
-        cur = match;
+        if (matches.length === 0) return { found: false, reason: `Selector "${selector}" not found in "${prop}" (${locator})` };
+        if (matches.length > 1) return { found: false, reason: `Ambiguous selector "${selector}" matched ${matches.length} records in "${prop}" (${locator})`, ambiguous: true };
+        cur = matches[0];
       }
     } else if (cur && typeof cur === 'object' && !Array.isArray(cur) && Object.prototype.hasOwnProperty.call(cur, seg)) {
       cur = (cur as Record<string, unknown>)[seg];
@@ -210,7 +219,7 @@ function numbersClose(a: number, b: number): boolean {
   return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
 }
 
-function verifyClaimedJsonValue(locator: string, resolved: unknown, quote: string): boolean {
+function verifyClaimedJsonValue(locator: string, resolved: unknown, quote: string, mode: JsonCitationMode): boolean {
   // 1. Named pair list against historical_foundations.ordered_core (e.g. "Reltronland=1125 BAC, Depcutland=1121 BAC")
   if (locator === 'historical_foundations.ordered_core' && Array.isArray(resolved)) {
     const pairs = [...quote.matchAll(/\b([A-Za-z][A-Za-z0-9 -]*?)\s*=\s*(\d{1,5})\s*BAC\b/g)];
@@ -218,11 +227,11 @@ function verifyClaimedJsonValue(locator: string, resolved: unknown, quote: strin
       return pairs.every((m) => {
         const name = m[1]!.trim();
         const year = Number(m[2]);
-        const row = resolved.find((r) => r && typeof r === 'object' && (r as Record<string, unknown>).name === name) as Record<string, unknown> | undefined;
-        return !!row && typeof row.bac === 'number' && row.bac === year;
+        const rows = resolved.filter((r) => r && typeof r === 'object' && (r as Record<string, unknown>).name === name) as Array<Record<string, unknown>>;
+        return rows.length === 1 && typeof rows[0]!.bac === 'number' && rows[0]!.bac === year;
       });
     }
-    return true;
+    return mode === 'DOCUMENT_REFERENCE';
   }
 
   // 2. Pipe-separated string list (e.g. canon_ratification.unknowns_remain_unknown)
@@ -242,7 +251,7 @@ function verifyClaimedJsonValue(locator: string, resolved: unknown, quote: strin
     const eqMatch = /^[^\s=]+\s*=\s*(.+)$/.exec(trimmed);
     if (eqMatch && (trimmed.startsWith(`${locator}`) || /^source\s*=/.test(trimmed))) rhs = eqMatch[1]!.trim();
   }
-  if (rhs === null) return true;
+  if (rhs === null) return mode === 'DOCUMENT_REFERENCE';
 
   if (resolved === null) {
     return /^(?:null|unassigned|unknown|not assigned)\b/i.test(rhs);
@@ -265,19 +274,27 @@ function verifyClaimedJsonValue(locator: string, resolved: unknown, quote: strin
     if (!intervalMatch) return false;
     const a = Number(intervalMatch[1]);
     const b = Number(intervalMatch[2]);
-    return Math.max(a, b) === Math.max(resolved[0] as number, resolved[1] as number)
-      && Math.min(a, b) === Math.min(resolved[0] as number, resolved[1] as number);
+    // Strict ordered BAC interval match: stored [start, end] must match claimed start–end in order.
+    return a === resolved[0] && b === resolved[1];
   }
-  return true;
+  return mode === 'DOCUMENT_REFERENCE';
 }
 
 /**
  * Re-check a structured JSON citation: blob identity, no prose line number, resolvable JSON pointer
  * and parity between any claimed structured value and the resolved value in the pinned JSON blob.
+ *
+ * Modes:
+ * - `EXACT_VALUE`: requires a non-empty, unambiguous, non-wildcard JSON pointer and a recognized
+ *   claimed-value syntax whose typed value matches the resolved JSON node.
+ * - `DOCUMENT_REFERENCE`: preserves legacy document-level and QA-rule citations (whole-document
+ *   path references, QA check IDs, wildcard collection references, derived timeline summaries)
+ *   while still rejecting broken/ambiguous pointers and mismatched explicit value claims.
  */
 export async function verifyJsonCitation(
   snapshot: SourceSnapshot,
   ref: { path: string; blob_sha: string | null; line: number | null; locator?: string | null; quote: string },
+  mode: JsonCitationMode = 'DOCUMENT_REFERENCE',
 ): Promise<JsonCitationCheck> {
   const entry = snapshot.entries.get(ref.path);
   if (!entry || entry.type !== 'blob') return 'SOURCE_MISSING';
@@ -288,7 +305,7 @@ export async function verifyJsonCitation(
   if (!parsed.ok) return 'JSON_POINTER_UNRESOLVED';
 
   // Whole-document reference (e.g. refactoring_plans affected_documents where quote === path).
-  if (!ref.locator && ref.quote.trim() === ref.path) return 'VERIFIED';
+  if (mode === 'DOCUMENT_REFERENCE' && !ref.locator && ref.quote.trim() === ref.path) return 'VERIFIED';
 
   let locator = ref.locator?.trim() || '';
   if (!locator) {
@@ -296,15 +313,17 @@ export async function verifyJsonCitation(
     const colonPrefix = /^([A-Za-z_][A-Za-z0-9_.*\[\]-]+(?:\.[A-Za-z0-9_.*\[\]-]+)+):\s/.exec(ref.quote.trim());
     locator = eqPrefix?.[1] ?? colonPrefix?.[1] ?? '';
   }
-  if (!locator) return 'VERIFIED';
+  if (!locator) return mode === 'EXACT_VALUE' ? 'JSON_POINTER_UNRESOLVED' : 'VERIFIED';
 
   // QA check IDs (e.g. QA-POPULATION-TOTAL) or bare path references have no JSON path to traverse.
-  if (locator === ref.path || /^QA-[A-Z0-9-]+$/.test(locator)) return 'VERIFIED';
+  if (locator === ref.path || /^QA-[A-Z0-9-]+$/.test(locator)) {
+    return mode === 'EXACT_VALUE' ? 'JSON_POINTER_UNRESOLVED' : 'VERIFIED';
+  }
 
   const resolved = resolveJsonPointer(parsed.value, locator);
-  if (!resolved.found) return 'JSON_POINTER_UNRESOLVED';
-  if (resolved.wildcard) return 'VERIFIED';
-  return verifyClaimedJsonValue(locator, resolved.value, ref.quote) ? 'VERIFIED' : 'JSON_VALUE_MISMATCH';
+  if (!resolved.found) return resolved.ambiguous ? 'JSON_POINTER_AMBIGUOUS' : 'JSON_POINTER_UNRESOLVED';
+  if (resolved.wildcard) return mode === 'EXACT_VALUE' ? 'JSON_POINTER_UNRESOLVED' : 'VERIFIED';
+  return verifyClaimedJsonValue(locator, resolved.value, ref.quote, mode) ? 'VERIFIED' : 'JSON_VALUE_MISMATCH';
 }
 
 /** Re-check a stored citation: same blob, existing line, and the quote occurs in that line's text. */

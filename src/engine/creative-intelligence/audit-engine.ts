@@ -39,18 +39,40 @@ function findingId(category: NarrativeAuditCategory, classification: NarrativeFi
 
 export type PreFoundationEventRole = 'PRE_FOUNDATION_ANCESTRAL' | 'SOVEREIGN_STATE_ACTION' | 'UNCERTAIN';
 
+function escapeRe(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * Classifies an event dated earlier than a country's sovereign foundation using explicit
- * source-backed role semantics so pre-foundation ancestral history, predecessor institutions,
- * colonial waves and custodial eras are never falsely flagged as verified contradictions.
+ * source-backed actor-role evidence so pre-foundation ancestral history, predecessor institutions,
+ * colonial/custodial eras, and generic regional war/treaty/government mentions without an explicit
+ * sovereign actor are never falsely classified as verified sovereign-state contradictions.
  */
-export function classifyPreFoundationEventRole(evt: { label: string; note: string | null }): PreFoundationEventRole {
+export function classifyPreFoundationEventRole(evt: {
+  label: string;
+  note: string | null;
+  countryName?: string | null;
+  actorRole?: PreFoundationEventRole | null;
+}): PreFoundationEventRole {
+  if (evt.actorRole) return evt.actorRole;
   const text = `${evt.label} ${evt.note ?? ''}`;
   if (/\b(?:ancestral|predecessor|precursor|lineage|colonial|colonization|custodial|migration|proto-|frontier|settlement|birth of|depeisit|cosmeili|pre-sovereignty|pre-state\s+(?:era|history|settlement|lineage|environment)|pre-foundation\s+(?:ancestral|lineage|history|settlement|era|predecessor|origin|migration))/i.test(text)) {
     return 'PRE_FOUNDATION_ANCESTRAL';
   }
-  if (/\b(?:treaty|state|sovereign|government|war|blockade|alliance|parliament|ministry|constitution|election|sanction|diplomatic|embassy|census|currency|tax|central bank|military|republic|federal|national)\b/i.test(text)) {
+  // Explicit sovereign-state institutional act phrase (bare keywords like "war", "military", "treaty",
+  // or "government" alone are NOT sufficient proof of a sovereign state acting before its foundation).
+  if (/\b(?:sovereign\s+(?:state|government|treaty|decree|act|war|military|parliament|constitution|sanction|alliance|embassy|declaration|action)|state\s+(?:treaty|decree|constitution|sanction|census|currency|annexation|declaration\s+of\s+war)|interstate\s+(?:treaty|war|alliance|sanction))\b/i.test(text)) {
     return 'SOVEREIGN_STATE_ACTION';
+  }
+  const name = evt.countryName?.trim();
+  if (name) {
+    const escaped = escapeRe(name);
+    const namedSovereignActor = new RegExp(
+      `(?:\\b(?:sovereign\\s+state\\s+of|government\\s+of|parliament\\s+of|ministry\\s+of|republic\\s+of|federation\\s+of|central\\s+bank\\s+of|armed\\s+forces\\s+of|embassy\\s+of)\\s+${escaped}\\b|\\b${escaped}(?:'s|’s)\\s+(?:sovereign|government|parliament|ministry|military|armed\\s+forces|central\\s+bank|diplomatic|constitution|state\\s+treaty|sanctions?|embassy|census|currency)\\b|\\b${escaped}\\s+(?:signed|ratified|enacted|declared|waged|launched|annexed|imposed|passed|issued|chartered|levied|minted|invaded|mobilized|deployed)\\b)`,
+      'i',
+    );
+    if (namedSovereignActor.test(text)) return 'SOVEREIGN_STATE_ACTION';
   }
   return 'UNCERTAIN';
 }
@@ -125,12 +147,13 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
         storytelling_context: 'Deterministic calendar arithmetic rule; not a narrative perspective choice.',
         review_guidance: 'Correct the start_bac and end_bac order in the timeline source record.',
         is_defect: true,
+        evidence_mode: 'SINGLE_RECORD_INVARIANT',
       });
     }
     if (evt.entity_id && evt.kind !== 'FOUNDATION' && foundationByCountry.has(evt.entity_id)) {
       const fnd = foundationByCountry.get(evt.entity_id)!;
       if (evt.start_bac > fnd.year_bac) {
-        const role = classifyPreFoundationEventRole(evt);
+        const role = classifyPreFoundationEventRole({ label: evt.label, note: evt.note, countryName: fnd.name });
         const evtSpan = evt.start_bac === evt.end_bac ? `${evt.start_bac} BAC` : `${evt.start_bac}–${evt.end_bac} BAC`;
         const fndPointer = `historical_foundations.ordered_core[${fnd.name}].bac`;
         const passages: NarrativePassageRef[] = [
@@ -143,6 +166,14 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
             line: evt.source.line,
             locator: evt.source.pointer ?? evt.id,
             quote: evt.source.pointer ? `${evt.source.pointer} = ${evtSpan}` : `${evt.label}: ${evtSpan}`,
+            verification_mode: evt.source.pointer ? 'EXACT_VALUE' : 'DOCUMENT_REFERENCE',
+            claim_context: {
+              entity_id: evt.entity_id,
+              predicate: 'event_date_bac',
+              scope: 'historical_event_date',
+              unit: 'BAC',
+              temporal_ref: 'HISTORICAL_EVENT',
+            },
           },
           {
             side: 'production',
@@ -153,6 +184,14 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
             line: null,
             locator: fndPointer,
             quote: `${fndPointer} = ${fnd.year_bac} BAC`,
+            verification_mode: 'EXACT_VALUE',
+            claim_context: {
+              entity_id: evt.entity_id,
+              predicate: 'sovereign_foundation_year',
+              scope: 'sovereign_foundation',
+              unit: 'BAC',
+              temporal_ref: 'SOVEREIGN_FOUNDATION',
+            },
           },
         ];
         const affected = [evt.entity_id, `nar:event:${evt.id.toLowerCase()}`].filter(
@@ -185,6 +224,7 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
             storytelling_context: 'A sovereign state cannot perform sovereign state acts (treaties, state decrees, interstate war) before its sovereign founding unless reclassified as a predecessor institution.',
             review_guidance: 'Correct the BAC event date or explicitly reclassify the record as a pre-foundation predecessor/ancestral event.',
             is_defect: true,
+            evidence_mode: 'CROSS_CLAIM',
           });
         } else {
           push({
@@ -283,11 +323,13 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
           line: null,
           locator: q.pointers[0] ?? q.id,
           quote: `${q.detail} (observed=${q.observed}, expected=${q.expected})`,
+          verification_mode: 'DOCUMENT_REFERENCE',
         }],
         conflict_hypothesis: `Mathematical invariant ${q.id} (${q.formula}) failed with ${q.failures.length} discrepancy(ies).`,
         storytelling_context: sideLabel === 'remodeling' ? 'Occurs in remodeling proposal workspace, not production canon.' : 'Authoritative dataset mathematical contradiction.',
         review_guidance: 'Reconcile the national and planetary aggregate figures before ratifying.',
         is_defect: sideLabel === 'production',
+        evidence_mode: 'SINGLE_RECORD_INVARIANT',
       });
     }
   }

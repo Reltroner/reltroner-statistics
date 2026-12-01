@@ -326,6 +326,30 @@ type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v);
 const isCanonLabel = (v: unknown): boolean => typeof v === 'string' && /^C(\b|_|$)/.test(v);
 
+function canonicalUnitForFact(f: ComparableFact): string {
+  if (f.value.type === 'number') {
+    const norm = normalizeNumeric(f.value.value, f.unit, f.predicate);
+    return norm ? norm.canonicalUnit : normUnitKey(f.unit);
+  }
+  return f.unit;
+}
+
+function canonicalClaimToken(f: ComparableFact): string {
+  const slot = f.path.endsWith('.json') ? f.locator : f.rule_id;
+  let valToken: string;
+  if (f.value.type === 'integer_bac') valToken = `${f.value.value}BAC`;
+  else if (f.value.type === 'bac_interval') valToken = `${f.value.start_bac}-${f.value.end_bac}BAC`;
+  else if (f.value.type === 'number') {
+    const norm = normalizeNumeric(f.value.value, f.unit, f.predicate);
+    valToken = norm ? `${Number(norm.value.toPrecision(10))}|${norm.canonicalUnit}` : `${f.value.value}|${normUnitKey(f.unit)}`;
+  } else if (f.value.type === 'path') {
+    valToken = f.value.value;
+  } else {
+    valToken = f.value.state;
+  }
+  return `${f.path}#${slot}=${valToken}`;
+}
+
 function passageFromFact(f: ComparableFact): NarrativePassageRef {
   return {
     side: f.source_side,
@@ -336,6 +360,14 @@ function passageFromFact(f: ComparableFact): NarrativePassageRef {
     line: f.line,
     locator: f.locator,
     quote: f.quote,
+    verification_mode: 'EXACT_VALUE',
+    claim_context: {
+      entity_id: f.entity_id,
+      predicate: f.predicate,
+      scope: f.scope,
+      unit: canonicalUnitForFact(f),
+      temporal_ref: f.temporal_ref,
+    },
   };
 }
 
@@ -492,14 +524,14 @@ export function extractNccmFacts(
           locator: loc, quote: `${loc} = ${v} BAC`, rule_id: 'FACT-NCCM-RELATED-EVENT',
         });
       } else if (Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === 'number' && Number.isInteger(x))) {
-        const start = Math.max(v[0] as number, v[1] as number);
-        const end = Math.min(v[0] as number, v[1] as number);
+        const rawStart = v[0] as number;
+        const rawEnd = v[1] as number;
         facts.push({
           ...base, entity_id: entityId, entity_label: label, predicate: 'event_date_bac',
-          value: { type: 'bac_interval', start_bac: start, end_bac: end }, unit: 'BAC', scope: 'historical_event_date',
+          value: { type: 'bac_interval', start_bac: rawStart, end_bac: rawEnd }, unit: 'BAC', scope: 'historical_event_date',
           temporal_ref: 'HISTORICAL_EVENT', calendar: 'BAC',
           canon_status: isRemod ? 'PROPOSED' : datasetCanon ? 'CANON_OBSERVED' : 'PROPOSED',
-          locator: loc, quote: `${loc} = ${start}–${end} BAC`, rule_id: 'FACT-NCCM-RELATED-EVENT',
+          locator: loc, quote: `${loc} = ${rawStart}–${rawEnd} BAC`, rule_id: 'FACT-NCCM-RELATED-EVENT',
         });
       }
     }
@@ -1113,6 +1145,7 @@ export async function runFactConsistencyAudit(input: {
           storytelling_context: 'Deterministic calendar arithmetic rule; not a narrative perspective choice.',
           review_guidance: 'Correct the BAC interval ordering in the timeline heading.',
           is_defect: true,
+          evidence_mode: 'SINGLE_RECORD_INVARIANT',
         });
       }
     }
@@ -1197,9 +1230,10 @@ export async function runFactConsistencyAudit(input: {
         if (isVerified) contradictions++;
         const classification: NarrativeFindingClassification = isVerified ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY';
         const category = categoryForPredicate(first.predicate);
-        const sortedPaths = [first.path, second.path].sort(codeUnitCompare);
-        // Semantic key intentionally excludes line numbers and blob SHAs so unrelated edits preserve finding ID!
-        const key = `fact-conflict:${first.predicate}:${first.entity_id}:${sortedPaths[0]}|${sortedPaths[1]}:${first.temporal_ref}`;
+        // Stable semantic discriminator: separates materially distinct conflicts in the same document pair
+        // using normalized scope and canonical claim tokens without line numbers, timestamps, or blob SHAs.
+        const claimTokens = [canonicalClaimToken(first), canonicalClaimToken(second)].sort(codeUnitCompare);
+        const key = `fact-conflict:${first.predicate}:${first.entity_id}:${first.scope}:${first.temporal_ref}:${claimTokens[0]}|${claimTokens[1]}`;
 
         findings.push({
           key,
@@ -1215,6 +1249,7 @@ export async function runFactConsistencyAudit(input: {
             : 'Potentially conflicting factual statements whose authority or framing requires creator review before treating as an objective canon defect.',
           review_guidance: `Verify the creator-intended ${predicateLabel(first.predicate)} for ${first.entity_label} and synchronize ${first.path} and ${second.path}.`,
           is_defect: isVerified,
+          evidence_mode: 'CROSS_CLAIM',
         });
       }
     }

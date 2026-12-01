@@ -468,11 +468,20 @@ export const NarrativeAuditFindingSchema = z.object({
     line: z.number().int().positive().nullable(),
     locator: z.string(),
     quote: z.string(),
+    verification_mode: z.enum(['EXACT_VALUE', 'DOCUMENT_REFERENCE']).optional(),
+    claim_context: z.object({
+      entity_id: z.string(),
+      predicate: z.string(),
+      scope: z.string(),
+      unit: z.string(),
+      temporal_ref: z.string(),
+    }).optional(),
   })),
   conflict_hypothesis: z.string(),
   storytelling_context: z.string(),
   review_guidance: z.string(),
   is_defect: z.boolean(),
+  evidence_mode: z.enum(['CROSS_CLAIM', 'SINGLE_RECORD_INVARIANT']).optional(),
   synthetic: z.boolean().optional(),
 });
 

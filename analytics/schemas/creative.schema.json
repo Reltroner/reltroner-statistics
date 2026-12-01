@@ -568,6 +568,41 @@
                 },
                 "quote": {
                   "type": "string"
+                },
+                "verification_mode": {
+                  "type": "string",
+                  "enum": [
+                    "EXACT_VALUE",
+                    "DOCUMENT_REFERENCE"
+                  ]
+                },
+                "claim_context": {
+                  "type": "object",
+                  "properties": {
+                    "entity_id": {
+                      "type": "string"
+                    },
+                    "predicate": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string"
+                    },
+                    "unit": {
+                      "type": "string"
+                    },
+                    "temporal_ref": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "entity_id",
+                    "predicate",
+                    "scope",
+                    "unit",
+                    "temporal_ref"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -594,6 +629,13 @@
           },
           "is_defect": {
             "type": "boolean"
+          },
+          "evidence_mode": {
+            "type": "string",
+            "enum": [
+              "CROSS_CLAIM",
+              "SINGLE_RECORD_INVARIANT"
+            ]
           },
           "synthetic": {
             "type": "boolean"
