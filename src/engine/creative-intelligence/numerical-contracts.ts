@@ -7,6 +7,11 @@
  */
 
 import { SHARE_TOLERANCE } from '../../domain/composition.ts';
+import {
+  EXPLICITLY_UNSUPPORTED_TEMPORAL_FORMATS,
+  PHASE_D3_TEMPORAL_FAMILIES,
+  type TemporalFactPredicate,
+} from './temporal-contracts.ts';
 
 /**
  * Pure IEEE-754 floating-point comparison epsilon (for exact unit-converted values).
@@ -19,13 +24,13 @@ export const FLOAT_ABS_EPS = 1e-12;
 export type ToleranceBasis =
   | 'EXACT_OR_FLOAT_EPSILON'
   | 'DISPLAY_ROUNDING'
-  | 'SOURCE_CONTRACT_TOLERANCE';
+  | 'SOURCE_CONTRACT_TOLERANCE'
+  | 'APPROXIMATE_TEMPORAL_ENVELOPE';
 
-export { SHARE_TOLERANCE };
+export { SHARE_TOLERANCE, PHASE_D3_TEMPORAL_FAMILIES, EXPLICITLY_UNSUPPORTED_TEMPORAL_FORMATS };
 
 export type ExtendedFactPredicate =
-  | 'sovereign_foundation_year'
-  | 'event_date_bac'
+  | TemporalFactPredicate
   | 'national_population'
   | 'national_land_area'
   | 'source_document_reference'
@@ -64,12 +69,29 @@ export const PHASE_D2_FACT_FAMILIES: readonly ExtendedFactPredicate[] = Object.f
   'spatial_volume',
 ]);
 
+export const PHASE_D3_FACT_FAMILIES: readonly ExtendedFactPredicate[] = Object.freeze([
+  ...PHASE_D2_FACT_FAMILIES,
+  'predecessor_institutional_formation',
+  'event_commencement',
+  'event_conclusion',
+  'event_interval',
+  'treaty_signing_date',
+  'treaty_ratification_date',
+  'treaty_effective_date',
+  'institution_establishment',
+  'institution_dissolution',
+  'institution_succession',
+  'era_boundary',
+  'temporal_prerequisite',
+]);
+
 export const EXPLICITLY_UNSUPPORTED_FORMATS: readonly string[] = Object.freeze([
   'Unrestricted narrative prose paragraphs outside deterministic Markdown tables, generated blocks, or timeline headings',
   'Archived V2/V3/V4 historical JSON snapshots and explicitly archived Markdown sections (preserved as provenance, not active canon)',
   'Deferred 18-nation individual country profiles (only the combined 18-nation residual aggregate is canon C)',
   'Unassigned 3D geometric fields (country border polygons, occupied/constructed/habitable volume km3 where null, marine habitat capacity, residence-by-depth distributions)',
   'Unratified empirical survey microdata (e.g., species-specific reproductive cohort ages, chain-volume real GDP deflators, within-band household consumption means)',
+  ...EXPLICITLY_UNSUPPORTED_TEMPORAL_FORMATS,
 ]);
 
 export interface NormalizedNumericValue {

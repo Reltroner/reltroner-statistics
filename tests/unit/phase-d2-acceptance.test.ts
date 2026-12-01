@@ -9,6 +9,7 @@ import { CreativeArtifactSchema } from '../../src/contracts/schemas.ts';
 import { buildComposition } from '../../src/engine/composition.ts';
 import { compareSources } from '../../src/engine/comparator.ts';
 import {
+  PHASE_D3_FACT_FAMILIES,
   buildCreativeIntelligenceArtifact,
   compareComparableFacts,
   extractNarrativeKnowledge,
@@ -548,8 +549,9 @@ test('D2-ACC-6: coverage separates corpus size, supported vs populated families,
 
   // Corpus documents > eligible structured documents
   assert.ok(cov.total_corpus_documents > cov.eligible_documents);
-  // Supported (18) > populated > populated_assigned
-  assert.equal(cov.supported_fact_families.length, 18);
+  // Supported (Phase D.3 = 30, superset of D.2 = 18) > populated > populated_assigned
+  assert.equal(cov.supported_fact_families.length, PHASE_D3_FACT_FAMILIES.length);
+  assert.ok(cov.supported_fact_families.length >= 18);
   assert.ok(cov.populated_fact_families.length < cov.supported_fact_families.length);
   assert.ok(cov.populated_assigned_fact_families.length <= cov.populated_fact_families.length);
   assert.ok(!cov.populated_assigned_fact_families.includes('spatial_volume'), 'Null-only spatial_volume is not counted as populated_assigned');

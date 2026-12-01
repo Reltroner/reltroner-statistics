@@ -22,6 +22,8 @@ import { classifyPreFoundationEventRole, runNarrativeAudit } from './audit-engin
 import {
   EXPLICITLY_UNSUPPORTED_FORMATS,
   PHASE_D2_FACT_FAMILIES,
+  PHASE_D3_FACT_FAMILIES,
+  PHASE_D3_TEMPORAL_FAMILIES,
   compareComparableFacts,
   extractNccmFacts,
   runFactConsistencyAudit,
@@ -34,6 +36,35 @@ import {
   type ToleranceBasis,
 } from './fact-consistency.ts';
 import { FLOAT_ABS_EPS, FLOAT_REL_EPS, inferSourcePrecision, normalizeNumericFact, withinJustifiedTolerance } from './numerical-contracts.ts';
+import {
+  ASTHORTERAN_MONTH_TABLE,
+  EXPLICITLY_UNSUPPORTED_TEMPORAL_FORMATS,
+  acYearToAxis,
+  authoritativeHardBounds,
+  bacYearToAxis,
+  checkTemporalOverlap,
+  classifyTemporalVsCausalLink,
+  compareNormalizedTemporalValues,
+  detectStrictTemporalCycles,
+  evaluateStrictPrecedence,
+  formatAxisYear,
+  formatTemporalValue,
+  hasExplicitCausalStatement,
+  normalizeCalendar,
+  parseBacAcExpression,
+  verifyCausalAttribution,
+  type EpistemicRelationCategory,
+  type NormalizedTemporalValue,
+  type StrictTemporalEdge,
+  type TemporalCalendar,
+  type TemporalComparisonKind,
+  type TemporalComparisonResult,
+  type TemporalCycle,
+  type TemporalFactPredicate,
+  type TemporalOverlapKind,
+  type TemporalPrecision,
+} from './temporal-contracts.ts';
+import { extractChronologyFacts, runChronologicalIntegrityChecks } from './chronology-checks.ts';
 import { discoverCreativeOpportunities } from './opportunity-engine.ts';
 import { buildRefactoringPlans } from './refactor-engine.ts';
 import { buildRemodelingScenarios, buildSeedProposals, simulateNarrativeImpact } from './remodel-engine.ts';
@@ -47,23 +78,47 @@ import { getAiAdapterStatus, generateDeterministicIdeation } from './ai-adapter.
  *        Gini, real GDP growth, TFR, life expectancy/mortality, primary ancestry shares, terrestrial surface
  *        shares, principal habitat shares, spatial volume, source-precision rounding tolerances, and
  *        complementary composition/macro invariants).
+ * 2.3.0: Phase D.3 chronology and causal timeline integrity (BAC/AC calendar normalization, approximate/bounded/
+ *        unknown temporal precision, incompatible calendar isolation, treaty signing/ratification/effective sequence,
+ *        institutional establishment/predecessor/dissolution checks, verified before/after prerequisites, strict
+ *        temporal ordering cycle detection, and strict temporal-vs-causal relationship governance).
  */
-export const CREATIVE_RULES_VERSION = '2.2.0';
+export const CREATIVE_RULES_VERSION = '2.3.0';
 
 export {
   EXPLICITLY_UNSUPPORTED_FORMATS,
+  EXPLICITLY_UNSUPPORTED_TEMPORAL_FORMATS,
   PHASE_D2_FACT_FAMILIES,
+  PHASE_D3_FACT_FAMILIES,
+  PHASE_D3_TEMPORAL_FAMILIES,
   extractNarrativeKnowledge,
   runNarrativeAudit,
   classifyPreFoundationEventRole,
   compareComparableFacts,
   extractNccmFacts,
+  extractChronologyFacts,
+  runChronologicalIntegrityChecks,
   runFactConsistencyAudit,
   inferSourcePrecision,
   normalizeNumericFact,
   withinJustifiedTolerance,
   FLOAT_ABS_EPS,
   FLOAT_REL_EPS,
+  acYearToAxis,
+  ASTHORTERAN_MONTH_TABLE,
+  authoritativeHardBounds,
+  bacYearToAxis,
+  checkTemporalOverlap,
+  classifyTemporalVsCausalLink,
+  compareNormalizedTemporalValues,
+  detectStrictTemporalCycles,
+  evaluateStrictPrecedence,
+  formatAxisYear,
+  formatTemporalValue,
+  hasExplicitCausalStatement,
+  normalizeCalendar,
+  parseBacAcExpression,
+  verifyCausalAttribution,
   discoverCreativeOpportunities,
   buildRefactoringPlans,
   buildRemodelingScenarios,
@@ -74,11 +129,21 @@ export {
 };
 export type {
   ComparableFact,
+  EpistemicRelationCategory,
   FactComparisonOutcome,
   FactComparisonResult,
   FactConsistencyAuditOutput,
   FactExtractionCoverage,
   FactPredicate,
+  NormalizedTemporalValue,
+  StrictTemporalEdge,
+  TemporalCalendar,
+  TemporalComparisonKind,
+  TemporalComparisonResult,
+  TemporalCycle,
+  TemporalFactPredicate,
+  TemporalOverlapKind,
+  TemporalPrecision,
   ToleranceBasis,
 };
 
@@ -182,13 +247,31 @@ export async function verifyCreativeEvidence(
     await citation(`entity ${e.id}`, { side: side(e.source_side), commit_sha: e.commit_sha, path: e.source_path, blob_sha: e.blob_sha, line: e.evidence_line, locator: e.evidence_locator, quote: e.evidence_quote });
     if (e.source_side === 'remodeling' && (e.canon_status === 'CANON_OBSERVED' || e.canon_status === 'CANON_DERIVED')) violations.push({ code: 'AUTHORITY_PROMOTION', where: `entity ${e.id}`, detail: 'A remodeling-only entity carries a canon status' });
   }
-  const entityIds = new Set(creative.entities.map((e) => e.id));
+  const entityById = new Map(creative.entities.map((e) => [e.id, e]));
+  const entityIds = new Set(entityById.keys());
   for (const r of creative.relationships) {
     await citation(`relationship ${r.id}`, { side: side(r.source_side), commit_sha: r.commit_sha, path: r.source_path, blob_sha: r.blob_sha, line: r.evidence_line, quote: r.evidence_quote });
     references += 2;
     for (const id of [r.source_id, r.target_id]) if (!entityIds.has(id)) violations.push({ code: 'DANGLING_REFERENCE', where: `relationship ${r.id}`, detail: id });
     if (r.source_side === 'remodeling' && r.verification === 'VERIFIED_SOURCE_GROUNDED') violations.push({ code: 'AUTHORITY_PROMOTION', where: `relationship ${r.id}`, detail: 'A remodeling-only relationship is marked source-verified canon' });
     if (r.verification !== 'CANDIDATE_HYPOTHESIS' && (r.type === 'CAUSES_CANDIDATE' || r.causal_class === 'CO_OCCURRENCE_ONLY') && r.type !== 'APPEARS_IN') violations.push({ code: 'UNSUPPORTED_VERIFIED_LINK', where: `relationship ${r.id}`, detail: `${r.type} from a co-occurrence cannot be verified` });
+    const causalEval = classifyTemporalVsCausalLink(r);
+    if (!causalEval.valid) {
+      violations.push({
+        code: 'UNSUPPORTED_VERIFIED_LINK',
+        where: `relationship ${r.id}`,
+        detail: causalEval.violation_reason ?? `${r.type} violates temporal/causal epistemic governance`,
+      });
+    } else if (r.type === 'CAUSES' && r.verification !== 'CANDIDATE_HYPOTHESIS') {
+      const attrEval = verifyCausalAttribution(r, entityById.get(r.source_id), entityById.get(r.target_id));
+      if (!attrEval.valid) {
+        violations.push({
+          code: 'UNSUPPORTED_VERIFIED_LINK',
+          where: `relationship ${r.id}`,
+          detail: attrEval.violation_reason ?? 'Verified CAUSES relationship lacks verifiable source/target causal attribution',
+        });
+      }
+    }
   }
   const claimSlot = (p: NarrativePassageRef): string => (
     p.path.endsWith('.json')
@@ -227,8 +310,60 @@ export async function verifyCreativeEvidence(
       const contexts = f.passages.map((p) => p.claim_context).filter((c): c is NonNullable<NarrativePassageRef['claim_context']> => !!c);
       if (contexts.length >= 2) {
         const firstCtx = contexts[0]!;
+        const isBacUnit = (u: string) => u === 'BAC' || u === 'BAC_AC';
+        const isTemporalPred = (p: string) => (PHASE_D3_TEMPORAL_FAMILIES as readonly string[]).includes(p);
+        const EVENT_PREDS = new Set(['event_date_bac', 'event_commencement', 'event_conclusion', 'event_interval']);
+        const ANCHOR_PREDS = new Set([
+          'sovereign_foundation_year',
+          'event_date_bac',
+          'event_commencement',
+          'event_conclusion',
+          'event_interval',
+          'treaty_signing_date',
+          'treaty_ratification_date',
+          'treaty_effective_date',
+          'institution_establishment',
+          'institution_dissolution',
+        ]);
+        const isValidSameEntityRelational = (): boolean => {
+          if (!contexts.every((c) => c.entity_id === firstCtx.entity_id)) return false;
+          const preds = new Set(contexts.map((c) => c.predicate));
+          // Treaty sequence: signing paired with ratification or effective date
+          if (preds.has('treaty_signing_date') && (preds.has('treaty_ratification_date') || preds.has('treaty_effective_date')) && preds.size === 2) {
+            return true;
+          }
+          // Institutional boundary: establishment or dissolution paired with an institutional event
+          if ((preds.has('institution_establishment') || preds.has('institution_dissolution')) && [...preds].every((p) => p === 'institution_establishment' || p === 'institution_dissolution' || EVENT_PREDS.has(p)) && [...preds].some((p) => EVENT_PREDS.has(p))) {
+            return true;
+          }
+          // Sovereign foundation vs event ordering
+          if (preds.has('sovereign_foundation_year') && [...preds].every((p) => p === 'sovereign_foundation_year' || EVENT_PREDS.has(p)) && [...preds].some((p) => EVENT_PREDS.has(p))) {
+            return true;
+          }
+          return false;
+        };
+        const isValidPrerequisiteRelational = (): boolean => {
+          const prereqCtxs = contexts.filter((c) => c.predicate === 'temporal_prerequisite');
+          if (prereqCtxs.length === 0) return false;
+          // Strict cycle: every passage is a temporal_prerequisite sharing the same `cycle:<n1>-><n2>...` entity_id
+          if (prereqCtxs.length === contexts.length) {
+            return prereqCtxs.every((c) => c.entity_id.startsWith('cycle:') && c.entity_id === prereqCtxs[0]!.entity_id && c.scope === 'strict_temporal_before');
+          }
+          // Pairwise prerequisite violation: prerequisite `earlier->later` must match BOTH dated operand entities, with no extraneous unrelated entities
+          if (prereqCtxs.length !== 1) return false;
+          const arrowParts = prereqCtxs[0]!.entity_id.split('->');
+          if (arrowParts.length !== 2 || !arrowParts[0] || !arrowParts[1]) return false;
+          const [earlierId, laterId] = arrowParts;
+          const operandCtxs = contexts.filter((c) => c.predicate !== 'temporal_prerequisite');
+          if (operandCtxs.length < 2) return false;
+          const allowedOperandIds = new Set([earlierId, laterId]);
+          if (!operandCtxs.every((c) => allowedOperandIds.has(c.entity_id) && ANCHOR_PREDS.has(c.predicate))) return false;
+          return operandCtxs.some((c) => c.entity_id === earlierId) && operandCtxs.some((c) => c.entity_id === laterId);
+        };
         const isRelationalEventOrder = f.category === 'IMPOSSIBLE_EVENT_ORDERING'
-          && contexts.every((c) => c.entity_id === firstCtx.entity_id && c.unit === 'BAC' && (c.predicate === 'event_date_bac' || c.predicate === 'sovereign_foundation_year'));
+          && contexts.length === f.passages.length
+          && contexts.every((c) => isBacUnit(c.unit) && isTemporalPred(c.predicate))
+          && (isValidSameEntityRelational() || isValidPrerequisiteRelational());
         const sameComparableContext = contexts.every(
           (c) =>
             c.entity_id === firstCtx.entity_id
