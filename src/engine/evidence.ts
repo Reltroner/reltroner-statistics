@@ -216,7 +216,7 @@ export function resolveJsonPointer(doc: unknown, rawLocator: string): JsonPointe
 }
 
 function numbersClose(a: number, b: number): boolean {
-  return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
+  return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-12 * Math.max(1, Math.abs(b));
 }
 
 function verifyClaimedJsonValue(locator: string, resolved: unknown, quote: string, mode: JsonCitationMode): boolean {

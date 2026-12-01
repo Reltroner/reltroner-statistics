@@ -97,8 +97,8 @@ function nccmWithRelDep(extra: Record<string, unknown> = {}) {
   const c14 = base.countries_14 as Array<Record<string, unknown>>;
   // Preserve Beluftner (index 1 in nccmFixture) and add Reltronland + Depcutland cleanly.
   c14.push(
-    { ...c14[0], name: 'Reltronland', population_billion: 855, land_area_million_km2: 104, source: 'content/factions/reltronland.md' },
-    { ...c14[0], name: 'Depcutland', population_billion: 343, land_area_million_km2: 52, source: 'content/factions/depcutland.md' },
+    { ...c14[0], name: 'Reltronland', population_billion: 855, land_area_million_km2: 104, sdi: 0.984, source: 'content/factions/reltronland.md' },
+    { ...c14[0], name: 'Depcutland', population_billion: 343, land_area_million_km2: 52, sdi: 0.981, source: 'content/factions/depcutland.md' },
   );
   base.historical_foundations = {
     ordered_core: [
