@@ -15,7 +15,7 @@ import type { CreativeArtifact, NarrativePassageRef } from '../../domain/creativ
 import type { QaCheck } from '../qa.ts';
 import type { SourceSnapshot } from '../comparator.ts';
 import { canonicalJson } from '../canonical.ts';
-import { verifyJsonCitation, verifyPassage, type JsonCitationMode } from '../evidence.ts';
+import { readJsonBlob, verifyJsonCitation, verifyPassage, type JsonCitationMode } from '../evidence.ts';
 import { sha256Hex } from '../git-objects.ts';
 import { extractNarrativeKnowledge } from './extractor.ts';
 import { classifyPreFoundationEventRole, runNarrativeAudit } from './audit-engine.ts';
@@ -24,6 +24,8 @@ import {
   PHASE_D2_FACT_FAMILIES,
   PHASE_D3_FACT_FAMILIES,
   PHASE_D3_TEMPORAL_FAMILIES,
+  PHASE_D4_CONTINUITY_FAMILIES,
+  PHASE_D4_FACT_FAMILIES,
   compareComparableFacts,
   extractNccmFacts,
   runFactConsistencyAudit,
@@ -65,6 +67,42 @@ import {
   type TemporalPrecision,
 } from './temporal-contracts.ts';
 import { extractChronologyFacts, runChronologicalIntegrityChecks } from './chronology-checks.ts';
+import {
+  AUTHORITY_SEMANTIC_KINDS,
+  DISTINCT_SEMANTIC_PAIRS,
+  EXPLICITLY_UNSUPPORTED_CONTINUITY_FORMATS,
+  areAuthoritySemanticsDistinct,
+  areLinkedAspectDossiers,
+  buildEntityIdentityRegistry,
+  checkTechCapabilityCompatibility,
+  classifyIdentityEvidenceAuthority,
+  evaluateDerivedPathInference,
+  resolveEntityIdentity,
+  verifyRelationshipAttribution,
+  type AspectDossierLink,
+  type AttributionEntityRef,
+  type AuthoritySemanticKind,
+  type CategoricalExclusivity,
+  type CategoricalFactValue,
+  type CategoricalPolarity,
+  type ContinuityFactPredicate,
+  type DerivedPathStep,
+  type DerivedRelationClaimKind,
+  type EntityIdentityRecord,
+  type EntityIdentityRegistry,
+  type EntityResolutionOptions,
+  type EntityResolutionResult,
+  type EntityResolutionStatus,
+  type ExplicitAliasEvidence,
+  type HistoricalNameEvidence,
+  type IdentityEvidenceAuthority,
+  type IdentityFactInput,
+  type PathEdgeSemantic,
+  type RelationshipAttributionContext,
+  type TechCompatibilityResult,
+  type TransitiveInferenceAssessment,
+} from './continuity-contracts.ts';
+import { extractContinuityFacts, resolveDocCanonicalEntity, runContinuityIntegrityChecks } from './continuity-checks.ts';
 import { discoverCreativeOpportunities } from './opportunity-engine.ts';
 import { buildRefactoringPlans } from './refactor-engine.ts';
 import { buildRemodelingScenarios, buildSeedProposals, simulateNarrativeImpact } from './remodel-engine.ts';
@@ -82,15 +120,24 @@ import { getAiAdapterStatus, generateDeterministicIdeation } from './ai-adapter.
  *        unknown temporal precision, incompatible calendar isolation, treaty signing/ratification/effective sequence,
  *        institutional establishment/predecessor/dissolution checks, verified before/after prerequisites, strict
  *        temporal ordering cycle detection, and strict temporal-vs-causal relationship governance).
+ * 2.4.0: Phase D.4 entity identity resolution, institutional/geopolitical/character continuity (explicit aliases,
+ *        historical names, multi-aspect dossiers, homonym ambiguity preservation, Section 10 authority & relationship
+ *        semantic boundaries, law jurisdiction/exemption checks, technology capability-vs-usage checks, exclusive
+ *        officeholder tenure checks, non-transitive dependency-path inference guard, and relationship attribution).
  */
-export const CREATIVE_RULES_VERSION = '2.3.0';
+export const CREATIVE_RULES_VERSION = '2.4.0';
 
 export {
+  AUTHORITY_SEMANTIC_KINDS,
+  DISTINCT_SEMANTIC_PAIRS,
+  EXPLICITLY_UNSUPPORTED_CONTINUITY_FORMATS,
   EXPLICITLY_UNSUPPORTED_FORMATS,
   EXPLICITLY_UNSUPPORTED_TEMPORAL_FORMATS,
   PHASE_D2_FACT_FAMILIES,
   PHASE_D3_FACT_FAMILIES,
   PHASE_D3_TEMPORAL_FAMILIES,
+  PHASE_D4_CONTINUITY_FAMILIES,
+  PHASE_D4_FACT_FAMILIES,
   extractNarrativeKnowledge,
   runNarrativeAudit,
   classifyPreFoundationEventRole,
@@ -98,6 +145,17 @@ export {
   extractNccmFacts,
   extractChronologyFacts,
   runChronologicalIntegrityChecks,
+  extractContinuityFacts,
+  resolveDocCanonicalEntity,
+  runContinuityIntegrityChecks,
+  areAuthoritySemanticsDistinct,
+  areLinkedAspectDossiers,
+  buildEntityIdentityRegistry,
+  checkTechCapabilityCompatibility,
+  classifyIdentityEvidenceAuthority,
+  evaluateDerivedPathInference,
+  resolveEntityIdentity,
+  verifyRelationshipAttribution,
   runFactConsistencyAudit,
   inferSourcePrecision,
   normalizeNumericFact,
@@ -128,15 +186,36 @@ export {
   generateDeterministicIdeation,
 };
 export type {
+  AspectDossierLink,
+  AttributionEntityRef,
+  AuthoritySemanticKind,
+  CategoricalExclusivity,
+  CategoricalFactValue,
+  CategoricalPolarity,
   ComparableFact,
+  ContinuityFactPredicate,
+  DerivedPathStep,
+  DerivedRelationClaimKind,
+  EntityIdentityRecord,
+  EntityIdentityRegistry,
+  EntityResolutionOptions,
+  EntityResolutionResult,
+  EntityResolutionStatus,
   EpistemicRelationCategory,
+  ExplicitAliasEvidence,
   FactComparisonOutcome,
   FactComparisonResult,
   FactConsistencyAuditOutput,
   FactExtractionCoverage,
   FactPredicate,
+  HistoricalNameEvidence,
+  IdentityEvidenceAuthority,
+  IdentityFactInput,
   NormalizedTemporalValue,
+  PathEdgeSemantic,
+  RelationshipAttributionContext,
   StrictTemporalEdge,
+  TechCompatibilityResult,
   TemporalCalendar,
   TemporalComparisonKind,
   TemporalComparisonResult,
@@ -145,6 +224,7 @@ export type {
   TemporalOverlapKind,
   TemporalPrecision,
   ToleranceBasis,
+  TransitiveInferenceAssessment,
 };
 
 export interface EvidenceViolation {
@@ -249,6 +329,22 @@ export async function verifyCreativeEvidence(
   }
   const entityById = new Map(creative.entities.map((e) => [e.id, e]));
   const entityIds = new Set(entityById.keys());
+  // Collect strictly same-dossier affiliated subject names (e.g. a faction dossier's documented political architect heading)
+  // so legitimate dossier-internal actor attribution is preserved without loosening single-endpoint verification.
+  const affiliatedNamesByPath = new Map<string, string[]>();
+  for (const e of creative.entities) {
+    const heading = typeof e.attributes?.political_architect_heading === 'string' ? e.attributes.political_architect_heading : null;
+    if (!heading) continue;
+    const names = affiliatedNamesByPath.get(e.source_path) ?? [];
+    const beforeDash = heading.split(/\s+[—–-]\s+/)[0] ?? '';
+    for (const part of beforeDash.split('/')) {
+      const clean = part.trim();
+      if (clean.length >= 3 && !names.includes(clean)) names.push(clean);
+      const firstWord = clean.split(/\s+/)[0]?.trim() ?? '';
+      if (firstWord.length >= 4 && !names.includes(firstWord)) names.push(firstWord);
+    }
+    affiliatedNamesByPath.set(e.source_path, names);
+  }
   for (const r of creative.relationships) {
     await citation(`relationship ${r.id}`, { side: side(r.source_side), commit_sha: r.commit_sha, path: r.source_path, blob_sha: r.blob_sha, line: r.evidence_line, quote: r.evidence_quote });
     references += 2;
@@ -269,6 +365,33 @@ export async function verifyCreativeEvidence(
           code: 'UNSUPPORTED_VERIFIED_LINK',
           where: `relationship ${r.id}`,
           detail: attrEval.violation_reason ?? 'Verified CAUSES relationship lacks verifiable source/target causal attribution',
+        });
+      }
+    } else if (r.verification !== 'CANDIDATE_HYPOTHESIS') {
+      const srcEnt = entityById.get(r.source_id);
+      const tgtEnt = entityById.get(r.target_id);
+      let jsonDoc: unknown = undefined;
+      if (r.source_path.endsWith('.json')) {
+        const relSnap = side(r.source_side) === 'remodeling' ? remodeling : production;
+        const parsedJson = await readJsonBlob(relSnap, r.source_path);
+        if (parsedJson.ok) jsonDoc = parsedJson.value;
+      }
+      const sourceAffiliatedNames = srcEnt && srcEnt.source_path === r.source_path
+        ? affiliatedNamesByPath.get(srcEnt.source_path)
+        : undefined;
+      const targetAffiliatedNames = tgtEnt && tgtEnt.source_path === r.source_path
+        ? affiliatedNamesByPath.get(tgtEnt.source_path)
+        : undefined;
+      const relAttr = verifyRelationshipAttribution(r, srcEnt, tgtEnt, {
+        ...(jsonDoc !== undefined ? { jsonDoc } : {}),
+        ...(sourceAffiliatedNames ? { sourceAffiliatedNames } : {}),
+        ...(targetAffiliatedNames ? { targetAffiliatedNames } : {}),
+      });
+      if (!relAttr.valid) {
+        violations.push({
+          code: 'UNSUPPORTED_VERIFIED_LINK',
+          where: `relationship ${r.id}`,
+          detail: relAttr.violation_reason ?? 'Verified relationship lacks valid entity attribution or relies on unsupported transitive inference',
         });
       }
     }

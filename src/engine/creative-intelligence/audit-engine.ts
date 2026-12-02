@@ -32,6 +32,7 @@ import { codeUnitCompare } from '../canonical.ts';
 import { findPassage } from '../evidence.ts';
 import { sha256Hex } from '../git-objects.ts';
 import { runFactConsistencyAudit } from './fact-consistency.ts';
+import { areLinkedAspectDossiers } from './continuity-contracts.ts';
 
 function findingId(category: NarrativeAuditCategory, classification: NarrativeFindingClassification, key: string): string {
   return `NAF-${sha256Hex(`${category}|${classification}|${key}`).slice(0, 12).toUpperCase()}`;
@@ -336,7 +337,8 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
 
   // 4. Structured source-document references are checked in runFactConsistencyAudit above (step 2).
 
-  // 5. Duplicate or conflicting entity definitions check.
+  // 5. Duplicate or conflicting entity definitions check (identity-registry-aware: explicitly linked
+  //    multi-aspect dossiers describing ONE entity are compatible, never false duplicate defects).
   const byTypeAndName = new Map<string, NarrativeEntity[]>();
   for (const e of entities) {
     const k = `${e.kind}|${e.name.toLowerCase()}`;
@@ -346,6 +348,10 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
   }
   for (const [k, list] of byTypeAndName) {
     if (list.length > 1) {
+      const allExplicitlyLinked = list.every((a) =>
+        list.every((b) => areLinkedAspectDossiers(factAudit.identityRegistry, a.id, b.id)),
+      );
+      if (allExplicitlyLinked) continue;
       push({
         key: `duplicate-def:${k}`,
         category: 'DUPLICATE_OR_CONFLICTING_DEFINITION',
@@ -363,9 +369,9 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
           locator: x.evidence_locator,
           quote: x.evidence_quote,
         })),
-        conflict_hypothesis: `Multiple narrative entities of kind "${list[0]!.kind}" resolve to the same display name "${list[0]!.name}" in different documents.`,
-        storytelling_context: 'May represent an intentional multi-aspect dossier (e.g., faction ideology vs organizational operations) or accidental duplication.',
-        review_guidance: 'Verify that one document is designated as primary and the other cross-links to it with distinct scope.',
+        conflict_hypothesis: `Multiple unlinked narrative entities of kind "${list[0]!.kind}" resolve to the same display name "${list[0]!.name}" in different documents.`,
+        storytelling_context: 'May represent distinct homonymous entities, an undocumented multi-aspect dossier, or accidental duplication; never merged automatically by display-name similarity.',
+        review_guidance: 'Verify whether these are distinct entities or explicitly link them as multi-aspect dossiers with distinct scopes.',
         is_defect: false,
       });
     }

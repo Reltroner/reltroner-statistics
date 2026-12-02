@@ -109,25 +109,95 @@ async function readDoc(snapshot: SourceSnapshot, path: string, side: GraphSide):
   };
 }
 
-function classifyFolderKind(path: string, stem: string): NarrativeEntityKind | null {
-  if (path.startsWith('content/characters/')) return 'character';
-  if (path.startsWith('content/organizations/')) return stem.includes('bank') || stem.includes('authority') || stem.includes('command') ? 'institution' : 'organization';
-  if (path.startsWith('content/laws/')) return stem.includes('accord') || stem.includes('treaty') ? 'treaty' : 'law';
-  if (path.startsWith('content/principles/')) return 'principle';
-  if (path.startsWith('content/philosophies/')) return 'philosophy';
-  if (path.startsWith('content/technologies/')) return 'technology';
-  if (path.startsWith('content/places/')) return stem.includes('library') ? 'institution' : 'location';
-  if (path.startsWith('content/series/')) return 'narrative_arc';
-  if (path.startsWith('content/myths/')) return 'theme';
+const NON_COUNTRY_FACTION_STEMS = new Set([
+  'asthortera-countryball-sovereignty-forms',
+  'asthortera-professional-and-psychosocial-pressure',
+  'fractal-civilizations',
+  'international-family',
+  'reltronland-eternal-civilization',
+]);
+
+const SUPPORTED_CONTENT_PREFIXES = [
+  'content/characters/',
+  'content/organizations/',
+  'content/laws/',
+  'content/principles/',
+  'content/philosophies/',
+  'content/technologies/',
+  'content/places/',
+  'content/series/',
+  'content/myths/',
+  'content/events/',
+  'content/factions/',
+] as const;
+
+interface FolderClassificationResult {
+  kind: NarrativeEntityKind;
+  uncertain?: boolean;
+  basis?: string;
+}
+
+function classifyFolderKind(
+  path: string,
+  stem: string,
+  knownCountrySlugs?: ReadonlySet<string>,
+  doc?: Pick<ParsedDoc, 'title' | 'body' | 'tags'>,
+): FolderClassificationResult | null {
+  if (path.startsWith('content/characters/')) return { kind: 'character' };
+  if (path.startsWith('content/organizations/')) {
+    if (stem.includes('bank') || stem.includes('authority') || stem.includes('command')) {
+      return { kind: 'institution' };
+    }
+    return { kind: 'organization' };
+  }
+  if (path.startsWith('content/laws/')) {
+    if (stem.includes('accord') || stem.includes('treaty')) return { kind: 'treaty' };
+    if (doc && /\b(?:A\s+Bilateral\s+Treaty\s+between|Multilateral\s+Treaty\s+between|Interstate\s+Treaty)\b/i.test(doc.body) && !/\bnot\s+a\s+treaty\b/i.test(doc.body)) {
+      return { kind: 'treaty', basis: 'explicit_treaty_source_evidence' };
+    }
+    return { kind: 'law' };
+  }
+  if (path.startsWith('content/principles/')) return { kind: 'principle' };
+  if (path.startsWith('content/philosophies/')) return { kind: 'philosophy' };
+  if (path.startsWith('content/technologies/')) return { kind: 'technology' };
+  if (path.startsWith('content/places/')) return { kind: stem.includes('library') ? 'institution' : 'location' };
+  if (path.startsWith('content/series/')) return { kind: 'narrative_arc' };
+  if (path.startsWith('content/myths/')) return { kind: 'theme' };
   if (path.startsWith('content/events/')) {
-    if (stem.includes('war') || stem.includes('conflict')) return 'conflict';
-    if (stem.includes('agreement') || stem.includes('accord')) return 'treaty';
-    return 'historical_event';
+    if (stem.includes('war') || stem.includes('conflict')) return { kind: 'conflict' };
+    if (stem.includes('agreement') || stem.includes('accord')) return { kind: 'treaty' };
+    return { kind: 'historical_event' };
   }
   if (path.startsWith('content/factions/')) {
-    if (stem === 'henchoway' || stem === 'bureaucracy-bros') return 'faction';
-    if (stem.includes('-vs-')) return 'conflict';
-    return 'nation';
+    const s = slug(stem);
+    if (knownCountrySlugs?.has(s)) return { kind: 'nation', basis: 'nccm_country_dataset' };
+    if (stem === 'henchoway' || stem === 'bureaucracy-bros') return { kind: 'faction', basis: 'explicit_non_sovereign_faction' };
+    if (stem.includes('-vs-')) return { kind: 'conflict', basis: 'bilateral_conflict_dossier' };
+    if (
+      NON_COUNTRY_FACTION_STEMS.has(s)
+      || /(?:sovereignty-forms|civilizations|international-family|eternal-civilization|pressure|framework|guide|overview|map)$/.test(s)
+    ) {
+      return { kind: s.includes('civilization') || s.includes('doctrine') || s.includes('framework') ? 'principle' : 'theme', basis: 'worldbuilding_framework_or_theme' };
+    }
+    // Use actual source evidence for newly introduced documents in content/factions/:
+    // Unknown types remain uncertain (`faction` with `uncertain: true`) rather than automatically becoming sovereign nations.
+    if (doc) {
+      const body = doc.body;
+      const isExplicitlyNonSovereign = /\b(?:not\s+a\s+(?:recognized\s+)?sovereign\s+(?:state|nation|country)|non-sovereign|non-state\s+(?:faction|movement|network|organization))\b/i.test(body);
+      if (isExplicitlyNonSovereign) {
+        return { kind: 'faction', basis: 'explicit_non_sovereign_source_evidence' };
+      }
+      if (/\b(?:philosophical\s+and\s+doctrinal\s+overview|ideological\s+map|worldbuilding\s+framework)\b/i.test(body)) {
+        return { kind: 'principle', basis: 'explicit_doctrinal_overview' };
+      }
+      const isExplicitSovereignNation =
+        /(?:^|\n)\s*(?:[-*]\s*)?(?:Country\s*:|Legal\s+Standing\s*:\s*Sovereign\s+(?:state|nation))/i.test(body)
+        || /\bis\s+a\s+sovereign(?:\s+[a-z-]+){0,3}\s+(?:state|nation|country)\b/i.test(body);
+      if (isExplicitSovereignNation) {
+        return { kind: 'nation', basis: 'explicit_sovereign_nation_source_evidence' };
+      }
+    }
+    return { kind: 'faction', uncertain: true, basis: 'unknown_faction_type_uncertain' };
   }
   return null;
 }
@@ -242,14 +312,33 @@ export async function extractNarrativeKnowledge(input: {
   }
 
   // 3. Markdown documents across the worldbuilding collections: one entity per document.
+  const knownCountrySlugs = new Set(stats.entities.filter((e) => e.kind === 'country').map((e) => e.id.replace(/^country:/, '')));
+  // Also recognize sovereign state pairs explicitly evidenced by a bilateral `content/factions/<a>-vs-<b>.md` state dossier
+  for (const file of audit.files) {
+    if (file.kind !== 'markdown' || !file.path.startsWith('content/factions/')) continue;
+    const stem = file.path.split('/').pop()!.replace(/\.md$/i, '');
+    const bm = /^([a-z0-9-]+)-vs-([a-z0-9-]+)$/i.exec(stem);
+    if (!bm) continue;
+    const snap = file.classification === 'DRAFT_ONLY' ? remodeling : production;
+    const lines = await readLines(snap, file.path);
+    if (!lines) continue;
+    const txt = lines.join('\n');
+    if (/\b(?:two\s+already\s+independent\s+states|both\s+states\s+emerged|re-established\s+sovereign\s+diplomacy)\b/i.test(txt)) {
+      knownCountrySlugs.add(slug(bm[1]!));
+      knownCountrySlugs.add(slug(bm[2]!));
+    }
+  }
+  const docEntityByPath = new Map<string, { id: string; kind: NarrativeEntityKind }>();
   for (const file of audit.files) {
     if (file.kind !== 'markdown' || file.path.startsWith('content/blog/') || file.path.startsWith('content/music/') || file.path.startsWith('content/video/')) continue;
+    if (!SUPPORTED_CONTENT_PREFIXES.some((prefix) => file.path.startsWith(prefix))) continue;
     const stem = file.path.split('/').pop()!.replace(/\.md$/i, '');
-    const folderKind = classifyFolderKind(file.path, stem);
-    if (!folderKind) continue;
     const side: GraphSide = file.classification === 'DRAFT_ONLY' ? 'remodeling' : file.classification === 'PRODUCTION_ONLY' ? 'production' : 'both';
     const doc = await readDoc(file.classification === 'DRAFT_ONLY' ? remodeling : production, file.path, side);
     if (!doc) continue;
+    const classified = classifyFolderKind(file.path, stem, knownCountrySlugs, doc);
+    if (!classified) continue;
+    const folderKind = classified.kind;
     parsedDocs.set(file.path, doc);
     const cite = firstCitableLine(doc.lines);
     if (!cite) continue;
@@ -260,18 +349,27 @@ export async function extractNarrativeKnowledge(input: {
         ...entities.get(existingNationId)!, summary: doc.description ?? cite.text, source_path: doc.path, commit_sha: doc.commit_sha, blob_sha: doc.blob_sha,
         evidence_locator: `${doc.path}#L${cite.line}`, evidence_line: cite.line, evidence_quote: cite.text, editorial_updated_at: doc.updated_at,
       });
+      docEntityByPath.set(file.path, { id: existingNationId, kind: 'nation' });
       continue;
     }
     const canonStatus: EpistemicStatus = file.classification === 'DRAFT_ONLY' || (doc.canon_label && /provisional|proposal|working|scenario/i.test(doc.canon_label)) ? 'PROPOSED' : 'CANON_OBSERVED';
+    const entId = `nar:${folderKind}:${slug(stem)}`;
     addEntity({
-      id: `nar:${folderKind}:${slug(stem)}`, kind: folderKind,
+      id: entId, kind: folderKind,
       name: doc.title.split(/\s+[—–:]\s+/)[0]!.replace(/^[^\wA-Za-z]+/, '').trim() || doc.title,
       summary: doc.description ?? cite.text, source_side: side, source_path: doc.path, commit_sha: doc.commit_sha, blob_sha: doc.blob_sha,
       evidence_locator: `${doc.path}#L${cite.line}`, evidence_line: cite.line, evidence_quote: cite.text, historical_bac: extractBacSpan(doc.body),
       editorial_updated_at: doc.updated_at, canon_status: canonStatus, extraction_confidence: doc.description ? 'FRONTMATTER_DECLARED' : 'EXPLICIT_PROSE',
       original_terminology: [doc.title, ...doc.tags.slice(0, 6)], related_country_id: null,
-      attributes: { document_title: doc.title, classification: file.classification, ...(doc.canon_label ? { source_canon_note: doc.canon_label.slice(0, 140) } : {}) },
+      attributes: {
+        document_title: doc.title,
+        classification: file.classification,
+        ...(doc.canon_label ? { source_canon_note: doc.canon_label.slice(0, 140) } : {}),
+        ...(classified.uncertain ? { classification_uncertain: true } : {}),
+        ...(classified.basis ? { classification_basis: classified.basis } : {}),
+      },
     });
+    docEntityByPath.set(file.path, { id: entId, kind: folderKind });
   }
 
   // 4. Concepts the bilateral dossier states in a sentence. Summary and quote are the matched sentence.
@@ -347,10 +445,10 @@ export async function extractNarrativeKnowledge(input: {
   // typed link inferred from an occurrence is a candidate for review.
   const named = [...entities.values()].filter((e) => ['nation', 'character', 'faction', 'institution', 'philosophy'].includes(e.kind) && e.name.length >= 4);
   for (const [, doc] of parsedDocs) {
-    const stem = doc.path.split('/').pop()!.replace(/\.md$/i, '');
-    const folderKind = classifyFolderKind(doc.path, stem);
-    if (!folderKind) continue;
-    const docEntityId = folderKind === 'nation' && entities.has(`nar:nation:${slug(stem)}`) ? `nar:nation:${slug(stem)}` : `nar:${folderKind}:${slug(stem)}`;
+    const docRef = docEntityByPath.get(doc.path);
+    if (!docRef) continue;
+    const folderKind = docRef.kind;
+    const docEntityId = docRef.id;
     if (!entities.has(docEntityId)) continue;
     for (const target of named) {
       if (target.id === docEntityId) continue;

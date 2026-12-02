@@ -12,6 +12,11 @@ import {
   PHASE_D3_TEMPORAL_FAMILIES,
   type TemporalFactPredicate,
 } from './temporal-contracts.ts';
+import {
+  EXPLICITLY_UNSUPPORTED_CONTINUITY_FORMATS,
+  PHASE_D4_CONTINUITY_FAMILIES,
+  type ContinuityFactPredicate,
+} from './continuity-contracts.ts';
 
 /**
  * Pure IEEE-754 floating-point comparison epsilon (for exact unit-converted values).
@@ -27,10 +32,17 @@ export type ToleranceBasis =
   | 'SOURCE_CONTRACT_TOLERANCE'
   | 'APPROXIMATE_TEMPORAL_ENVELOPE';
 
-export { SHARE_TOLERANCE, PHASE_D3_TEMPORAL_FAMILIES, EXPLICITLY_UNSUPPORTED_TEMPORAL_FORMATS };
+export {
+  SHARE_TOLERANCE,
+  PHASE_D3_TEMPORAL_FAMILIES,
+  EXPLICITLY_UNSUPPORTED_TEMPORAL_FORMATS,
+  PHASE_D4_CONTINUITY_FAMILIES,
+  EXPLICITLY_UNSUPPORTED_CONTINUITY_FORMATS,
+};
 
 export type ExtendedFactPredicate =
   | TemporalFactPredicate
+  | ContinuityFactPredicate
   | 'national_population'
   | 'national_land_area'
   | 'source_document_reference'
@@ -85,6 +97,11 @@ export const PHASE_D3_FACT_FAMILIES: readonly ExtendedFactPredicate[] = Object.f
   'temporal_prerequisite',
 ]);
 
+export const PHASE_D4_FACT_FAMILIES: readonly ExtendedFactPredicate[] = Object.freeze([
+  ...PHASE_D3_FACT_FAMILIES,
+  ...PHASE_D4_CONTINUITY_FAMILIES,
+]);
+
 export const EXPLICITLY_UNSUPPORTED_FORMATS: readonly string[] = Object.freeze([
   'Unrestricted narrative prose paragraphs outside deterministic Markdown tables, generated blocks, or timeline headings',
   'Archived V2/V3/V4 historical JSON snapshots and explicitly archived Markdown sections (preserved as provenance, not active canon)',
@@ -92,6 +109,7 @@ export const EXPLICITLY_UNSUPPORTED_FORMATS: readonly string[] = Object.freeze([
   'Unassigned 3D geometric fields (country border polygons, occupied/constructed/habitable volume km3 where null, marine habitat capacity, residence-by-depth distributions)',
   'Unratified empirical survey microdata (e.g., species-specific reproductive cohort ages, chain-volume real GDP deflators, within-band household consumption means)',
   ...EXPLICITLY_UNSUPPORTED_TEMPORAL_FORMATS,
+  ...EXPLICITLY_UNSUPPORTED_CONTINUITY_FORMATS,
 ]);
 
 export interface NormalizedNumericValue {

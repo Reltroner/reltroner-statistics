@@ -35,6 +35,8 @@ import {
   PHASE_D2_FACT_FAMILIES,
   PHASE_D3_FACT_FAMILIES,
   PHASE_D3_TEMPORAL_FAMILIES,
+  PHASE_D4_CONTINUITY_FAMILIES,
+  PHASE_D4_FACT_FAMILIES,
   inferSourcePrecision,
   normUnitKey,
   normalizeNumericFact,
@@ -54,9 +56,26 @@ import {
   type TemporalPrecision,
 } from './temporal-contracts.ts';
 import { extractChronologyFacts, runChronologicalIntegrityChecks } from './chronology-checks.ts';
+import {
+  areAuthoritySemanticsDistinct,
+  buildEntityIdentityRegistry,
+  checkTechCapabilityCompatibility,
+  normalizeNameKey,
+  resolveEntityIdentity,
+  type CategoricalFactValue,
+  type EntityIdentityRegistry,
+} from './continuity-contracts.ts';
+import { extractContinuityFacts, runContinuityIntegrityChecks } from './continuity-checks.ts';
 
 export type FactPredicate = ExtendedFactPredicate;
-export { EXPLICITLY_UNSUPPORTED_FORMATS, PHASE_D2_FACT_FAMILIES, PHASE_D3_FACT_FAMILIES, PHASE_D3_TEMPORAL_FAMILIES };
+export {
+  EXPLICITLY_UNSUPPORTED_FORMATS,
+  PHASE_D2_FACT_FAMILIES,
+  PHASE_D3_FACT_FAMILIES,
+  PHASE_D3_TEMPORAL_FAMILIES,
+  PHASE_D4_CONTINUITY_FAMILIES,
+  PHASE_D4_FACT_FAMILIES,
+};
 export type { ToleranceBasis };
 
 export type FactValue =
@@ -64,6 +83,7 @@ export type FactValue =
   | { type: 'bac_interval'; start_bac: number; end_bac: number }
   | { type: 'temporal'; temporal: NormalizedTemporalValue }
   | { type: 'temporal_ordering'; earlier_entity_id: string; earlier_label: string; later_entity_id: string; later_label: string; strict: boolean }
+  | CategoricalFactValue
   | { type: 'number'; value: number }
   | { type: 'path'; value: string }
   | { type: 'null_or_missing'; state: 'NULL' | 'MISSING' };
@@ -169,8 +189,11 @@ export interface FactExtractionCoverage {
   inspected_documents: number;
   temporal_eligible_documents: number;
   temporal_inspected_documents: number;
+  continuity_eligible_documents: number;
+  continuity_inspected_documents: number;
   supported_fact_families: readonly FactPredicate[];
   supported_temporal_fact_families: readonly FactPredicate[];
+  supported_continuity_fact_families: readonly FactPredicate[];
   populated_fact_families: readonly FactPredicate[];
   populated_assigned_fact_families: readonly FactPredicate[];
   extracted_production_facts: number;
@@ -183,9 +206,21 @@ export interface FactExtractionCoverage {
     bounded_range: number;
     unknown: number;
   };
+  identity_resolution: {
+    canonical_entities: number;
+    resolved_identities: number;
+    ambiguous_identities: number;
+    unresolved_identities: number;
+    explicit_aliases: number;
+    historical_names: number;
+    multi_aspect_links: number;
+    undisclosed_lineages: number;
+  };
   verified_temporal_relationships: number;
   declared_causal_relationships: number;
   candidate_causal_relationships: number;
+  explicit_source_backed_relationships: number;
+  candidate_only_relationships: number;
   facts_by_predicate: Record<string, number>;
   assigned_facts_by_predicate: Record<string, number>;
   unknown_facts_by_predicate: Record<string, number>;
@@ -195,6 +230,7 @@ export interface FactExtractionCoverage {
   exact_agreements: number;
   rounded_agreements: number;
   proposal_comparisons: number;
+  proposal_divergences: number;
   contradictions: number;
   potential_inconsistencies: number;
   incompatible_scope_or_units: number;
@@ -211,6 +247,7 @@ export interface FactConsistencyAuditOutput {
   comparisons: FactComparisonResult[];
   findings: Array<Omit<NarrativeAuditFinding, 'id'> & { key: string }>;
   coverage: FactExtractionCoverage;
+  identityRegistry: EntityIdentityRegistry;
   /** True when reltronland-vs-depcutland.md had a mismatching foundation year (suppresses false agreement title). */
   rvdFoundationConflict: boolean;
 }
@@ -231,6 +268,7 @@ function formatFactValue(f: ComparableFact): string {
     case 'bac_interval': return `${f.value.start_bac}–${f.value.end_bac} BAC`;
     case 'temporal': return formatTemporalValue(f.value.temporal);
     case 'temporal_ordering': return `${f.value.earlier_label} ${f.value.strict ? '<' : '≤'} ${f.value.later_label}`;
+    case 'categorical': return `${f.value.polarity && f.value.polarity !== 'AFFIRMED' ? `[${f.value.polarity}] ` : ''}${f.value.value}`;
     case 'number': return `${f.value.value} ${f.unit}`.trim();
     case 'path': return f.value.value;
     case 'null_or_missing': return f.value.state;
@@ -293,7 +331,11 @@ function resolvedCurrency(f: ComparableFact): string | null {
  * silently overriding canon. Where required context is omitted on either side, returns
  * `INSUFFICIENT_EVIDENCE` rather than producing a falsely verified comparison.
  */
-export function compareComparableFacts(a: ComparableFact, b: ComparableFact): FactComparisonResult {
+export function compareComparableFacts(
+  a: ComparableFact,
+  b: ComparableFact,
+  opts?: { registry?: EntityIdentityRegistry },
+): FactComparisonResult {
   if (a.entity_id !== b.entity_id || a.predicate !== b.predicate) {
     return { outcome: 'NOT_COMPARABLE', reason: 'Facts refer to different canonical entities or predicates.', a, b };
   }
@@ -493,6 +535,201 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
     };
   }
 
+  // Phase D.4 categorical continuity facts (identity, legal standing, authority semantics, offices, jurisdiction, tech rules, lineage)
+  if (a.value.type === 'categorical' && b.value.type === 'categorical') {
+    const ca = a.value;
+    const cb = b.value;
+    if (ca.polarity === 'UNDISCLOSED' || cb.polarity === 'UNDISCLOSED') {
+      return {
+        outcome: 'INTENTIONAL_AMBIGUITY',
+        reason: 'At least one claim marks an intentionally undisclosed identity or family lineage; never treated as a contradiction.',
+        a, b,
+      };
+    }
+    // Check jurisdiction BEFORE exemption matching so cross-jurisdiction exemptions never apply!
+    const jurA = ca.jurisdiction ? normalizeNameKey(ca.jurisdiction) : '';
+    const jurB = cb.jurisdiction ? normalizeNameKey(cb.jurisdiction) : '';
+    if (jurA && jurB && jurA !== jurB) {
+      return {
+        outcome: 'INCOMPATIBLE_SCOPE',
+        reason: `Incompatible jurisdictions (${ca.jurisdiction} vs ${cb.jurisdiction}); laws or institutional authorities limited to distinct jurisdictions do not contradict one another.`,
+        a, b,
+      };
+    }
+    if (
+      (jurA !== jurB)
+      && (a.predicate === 'law_applicability_rule' || a.predicate === 'institutional_leadership_office' || a.predicate === 'technology_capability_rule')
+    ) {
+      return {
+        outcome: 'INSUFFICIENT_EVIDENCE',
+        reason: `Jurisdiction specificity mismatch (${ca.jurisdiction ?? 'unspecified'} vs ${cb.jurisdiction ?? 'unspecified'}); cannot verify conflict without matching jurisdiction.`,
+        a, b,
+      };
+    }
+    // Legal exemption applies ONLY when its declared target matches this entity (same rule scope, jurisdiction, and period already matched above)
+    const exemptionApplies = (exVal: CategoricalFactValue, entityId: string): boolean => {
+      if (!exVal.exemption_target) return false;
+      if (exVal.exemption_target === entityId) return true;
+      if (opts?.registry) {
+        const resA = resolveEntityIdentity(opts.registry, exVal.exemption_target, { followAspectLink: true });
+        const resB = resolveEntityIdentity(opts.registry, entityId, { followAspectLink: true });
+        if (resA.status === 'RESOLVED' && resB.status === 'RESOLVED' && resA.canonical_id === resB.canonical_id) return true;
+      }
+      return false;
+    };
+    if (exemptionApplies(ca, b.entity_id) || exemptionApplies(cb, a.entity_id)) {
+      return {
+        outcome: 'COMPATIBLE_AGREEMENT',
+        reason: 'An explicit source-documented legal exemption applies to this entity, rule, jurisdiction, and period; exempt case does not contradict the general rule.',
+        a, b,
+      };
+    }
+    if (ca.exemption_target || cb.exemption_target) {
+      return {
+        outcome: 'INCOMPATIBLE_SCOPE',
+        reason: 'Legal exemption targets a different entity and does not apply to this claim.',
+        a, b,
+      };
+    }
+    if (areAuthoritySemanticsDistinct(ca.semantic_kind, cb.semantic_kind)) {
+      return {
+        outcome: 'INCOMPATIBLE_SCOPE',
+        reason: `Distinct institutional/authority concepts (${ca.semantic_kind} vs ${cb.semantic_kind}); distinct relationship dimensions never conflate into a contradiction.`,
+        a, b,
+      };
+    }
+    const normA = normalizeNameKey(ca.value);
+    const normB = normalizeNameKey(cb.value);
+    const polA = ca.polarity ?? 'AFFIRMED';
+    const polB = cb.polarity ?? 'AFFIRMED';
+    const isNeg = (p: string) => p === 'DENIED' || p === 'PROHIBITED';
+    const isPos = (p: string) => p === 'AFFIRMED' || p === 'USED_OR_CLAIMED';
+
+    // Additive identity metadata (aliases, historical names, multi-aspect dossier links) never collide when distinct
+    if (a.predicate === 'entity_explicit_alias' || a.predicate === 'entity_historical_name' || a.predicate === 'entity_aspect_link') {
+      return {
+        outcome: normA === normB ? 'COMPATIBLE_AGREEMENT' : 'INCOMPATIBLE_SCOPE',
+        reason: normA === normB
+          ? `Both sources agree on ${ca.value}.`
+          : `Additive entity identity attributes (${ca.value} vs ${cb.value}) are distinct non-conflicting descriptors.`,
+        a, b, normalized_a: ca.value, normalized_b: cb.value,
+      };
+    }
+
+    // Roles & offices: resolve explicitly documented aliases (production-authoritative only) BEFORE treating
+    // differently written officeholder names as distinct people; require explicit exclusivity for conflict.
+    if (a.predicate === 'character_role_or_title' || a.predicate === 'institutional_leadership_office') {
+      let sameHolder = normA === normB;
+      let holderAmbiguous = false;
+      if (!sameHolder && opts?.registry && a.predicate === 'institutional_leadership_office') {
+        const rA = resolveEntityIdentity(opts.registry, ca.value, { temporalRef: a.temporal_ref, followAspectLink: true });
+        const rB = resolveEntityIdentity(opts.registry, cb.value, { temporalRef: b.temporal_ref, followAspectLink: true });
+        if (rA.status === 'RESOLVED' && rB.status === 'RESOLVED' && rA.canonical_id === rB.canonical_id) {
+          sameHolder = true;
+        } else if (rA.status === 'AMBIGUOUS' || rB.status === 'AMBIGUOUS') {
+          holderAmbiguous = true;
+        }
+      }
+      if (sameHolder && isPos(polA) === isPos(polB)) {
+        return {
+          outcome: 'COMPATIBLE_AGREEMENT',
+          reason: normA === normB
+            ? `Both sources record compatible role/office value "${ca.value}".`
+            : `Both sources refer to the same canonical officeholder ("${ca.value}" and "${cb.value}") via explicit documented alias.`,
+          a, b, normalized_a: ca.value, normalized_b: cb.value, tolerance_basis: 'EXACT_OR_FLOAT_EPSILON',
+        };
+      }
+      if (sameHolder && ((isPos(polA) && isNeg(polB)) || (isNeg(polA) && isPos(polB)))) {
+        return {
+          outcome: isAuthoritativeProductionCanon(a) && isAuthoritativeProductionCanon(b) ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY',
+          reason: `Authoritative sources directly contradict polarity for role/office "${ca.value}" (${polA} vs ${polB}).`,
+          a, b, normalized_a: `${polA}:${ca.value}`, normalized_b: `${polB}:${cb.value}`,
+        };
+      }
+      if (ca.exclusivity === 'EXCLUSIVE_SINGLE_HOLDER' || cb.exclusivity === 'EXCLUSIVE_SINGLE_HOLDER') {
+        if (holderAmbiguous) {
+          return {
+            outcome: 'INSUFFICIENT_EVIDENCE',
+            reason: `At least one officeholder name ("${ca.value}" vs "${cb.value}") is identity-ambiguous; cannot verify exclusive office conflict without disambiguation.`,
+            a, b, normalized_a: ca.value, normalized_b: cb.value,
+          };
+        }
+        return {
+          outcome: isAuthoritativeProductionCanon(a) && isAuthoritativeProductionCanon(b) ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY',
+          reason: `Explicitly exclusive office (${a.scope}, period ${a.temporal_ref}) has conflicting holders: "${ca.value}" vs "${cb.value}".`,
+          a, b, normalized_a: ca.value, normalized_b: cb.value,
+        };
+      }
+      return {
+        outcome: 'COMPATIBLE_AGREEMENT',
+        reason: `Multiple compatible roles or non-exclusive offices (${ca.value} and ${cb.value}) may legitimately coexist without explicit exclusivity.`,
+        a, b, normalized_a: ca.value, normalized_b: cb.value,
+      };
+    }
+
+    // Technology capability restriction vs documented usage (only when version, applicability, and operating context are compatible)
+    if (a.predicate === 'technology_capability_rule') {
+      const capVsUse =
+        (ca.semantic_kind === 'TECHNOLOGY_CAPABILITY' && isNeg(polA) && cb.semantic_kind === 'TECHNOLOGY_USAGE' && isPos(polB))
+        || (cb.semantic_kind === 'TECHNOLOGY_CAPABILITY' && isNeg(polB) && ca.semantic_kind === 'TECHNOLOGY_USAGE' && isPos(polA));
+      if (capVsUse) {
+        const compat = checkTechCapabilityCompatibility(ca, cb, a.entity_id);
+        if (!compat.compatible) {
+          return {
+            outcome: compat.outcome,
+            reason: compat.reason,
+            a, b, normalized_a: `${polA}:${ca.value}`, normalized_b: `${polB}:${cb.value}`,
+          };
+        }
+        return {
+          outcome: isAuthoritativeProductionCanon(a) && isAuthoritativeProductionCanon(b) ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY',
+          reason: `Documented technology usage conflicts with authoritative capability restriction (${ca.value} vs ${cb.value}).`,
+          a, b, normalized_a: `${polA}:${ca.value}`, normalized_b: `${polB}:${cb.value}`,
+        };
+      }
+    }
+
+    // Same normalized value: check polarity compatibility
+    if (normA === normB) {
+      if ((isPos(polA) && isNeg(polB)) || (isNeg(polA) && isPos(polB))) {
+        return {
+          outcome: isAuthoritativeProductionCanon(a) && isAuthoritativeProductionCanon(b) ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY',
+          reason: `Authoritative sources state opposite polarity (${polA} vs ${polB}) for ${a.predicate} (${ca.value}).`,
+          a, b, normalized_a: `${polA}:${ca.value}`, normalized_b: `${polB}:${cb.value}`,
+        };
+      }
+      return {
+        outcome: 'COMPATIBLE_AGREEMENT',
+        reason: `Both sources agree on ${a.predicate} = ${ca.value}.`,
+        a, b, normalized_a: ca.value, normalized_b: cb.value, tolerance_basis: 'EXACT_OR_FLOAT_EPSILON',
+      };
+    }
+
+    // Opposite polarity on same rule/relation scope (e.g. ALLOWED vs PROHIBITED)
+    if ((isPos(polA) && isNeg(polB)) || (isNeg(polA) && isPos(polB))) {
+      return {
+        outcome: isAuthoritativeProductionCanon(a) && isAuthoritativeProductionCanon(b) ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY',
+        reason: `Authoritative sources state incompatible polarity (${polA}: ${ca.value} vs ${polB}: ${cb.value}) for ${a.predicate} in scope ${a.scope}.`,
+        a, b, normalized_a: `${polA}:${ca.value}`, normalized_b: `${polB}:${cb.value}`,
+      };
+    }
+
+    // Single-valued canonical standing / residence / lineage disagreement in same scope & period
+    if (a.predicate === 'entity_legal_standing' || a.predicate === 'character_affiliation' || a.predicate === 'character_family_lineage') {
+      return {
+        outcome: isAuthoritativeProductionCanon(a) && isAuthoritativeProductionCanon(b) ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY',
+        reason: `Authoritative sources disagree on ${a.predicate} for ${a.entity_label}: "${ca.value}" vs "${cb.value}".`,
+        a, b, normalized_a: ca.value, normalized_b: cb.value,
+      };
+    }
+
+    return {
+      outcome: 'POTENTIAL_INCONSISTENCY',
+      reason: `Distinct categorical claims for ${a.predicate} (${ca.value} vs ${cb.value}) require creator review.`,
+      a, b, normalized_a: ca.value, normalized_b: cb.value,
+    };
+  }
+
   return { outcome: 'INCOMPATIBLE_MEASUREMENT', reason: `Incompatible value representations (${a.value.type} vs ${b.value.type}).`, a, b };
 }
 
@@ -519,6 +756,7 @@ function canonicalClaimToken(f: ComparableFact): string {
   else if (f.value.type === 'bac_interval') valToken = `${f.value.start_bac}-${f.value.end_bac}BAC`;
   else if (f.value.type === 'temporal') valToken = `${f.value.temporal.calendar}:${f.value.temporal.precision}:${f.value.temporal.start_axis ?? 'null'}..${f.value.temporal.end_axis ?? 'null'}${typeof f.value.temporal.subyear_day_of_year === 'number' ? `:d${f.value.temporal.subyear_day_of_year}` : ''}`;
   else if (f.value.type === 'temporal_ordering') valToken = `${f.value.earlier_entity_id}${f.value.strict ? '<' : '<='}${f.value.later_entity_id}`;
+  else if (f.value.type === 'categorical') valToken = `${f.value.polarity ?? 'AFFIRMED'}:${normalizeNameKey(f.value.value)}`;
   else if (f.value.type === 'number') {
     const norm = normalizeNumeric(f.value.value, f.unit, f.predicate, f.currency);
     valToken = norm ? `${Number(norm.value.toPrecision(10))}|${norm.canonicalUnit}` : `${f.value.value}|${normUnitKey(f.unit)}`;
@@ -2446,6 +2684,21 @@ function categoryForPredicate(predicate: FactPredicate): NarrativeAuditCategory 
       return 'GEOGRAPHICAL_INCONSISTENCY';
     case 'source_document_reference':
       return 'NARRATIVE_DEPENDENCY_CONFLICT';
+    case 'entity_explicit_alias':
+    case 'entity_historical_name':
+    case 'entity_aspect_link':
+    case 'character_family_lineage':
+      return 'ENTITY_IDENTITY_MISMATCH';
+    case 'entity_legal_standing':
+    case 'law_applicability_rule':
+      return 'INSTITUTIONAL_RULE_CONTRADICTION';
+    case 'institutional_leadership_office':
+    case 'institutional_authority_relation':
+    case 'character_role_or_title':
+    case 'character_affiliation':
+      return 'RELATIONSHIP_INCONSISTENCY';
+    case 'technology_capability_rule':
+      return 'TECHNOLOGY_CAPABILITY_CONTRADICTION';
     default:
       return 'STATISTICAL_STORY_MISMATCH';
   }
@@ -2483,6 +2736,17 @@ function predicateLabel(predicate: FactPredicate): string {
     case 'terrestrial_surface_share': return 'terrestrial surface footprint share';
     case 'principal_habitat_share': return 'principal home habitat share';
     case 'spatial_volume': return 'spatial volume (km³)';
+    case 'entity_explicit_alias': return 'explicit documented alias';
+    case 'entity_historical_name': return 'historical entity name';
+    case 'entity_aspect_link': return 'multi-aspect dossier link';
+    case 'entity_legal_standing': return 'entity legal standing';
+    case 'institutional_leadership_office': return 'institutional officeholder';
+    case 'institutional_authority_relation': return 'institutional authority relationship';
+    case 'law_applicability_rule': return 'law jurisdiction / applicability rule';
+    case 'technology_capability_rule': return 'technology capability / usage rule';
+    case 'character_role_or_title': return 'character role or title';
+    case 'character_family_lineage': return 'character family lineage';
+    case 'character_affiliation': return 'character affiliation or residence';
   }
 }
 
@@ -2523,6 +2787,8 @@ export async function runFactConsistencyAudit(input: {
   const inspectedDocs = new Set<string>();
   const temporalEligibleDocs = new Set<string>();
   const temporalInspectedDocs = new Set<string>();
+  const continuityEligibleDocs = new Set<string>();
+  const continuityInspectedDocs = new Set<string>();
 
   // 1. Structured NCCM JSON anchors from production snapshot (and remodeling as PROPOSED for non-defect comparison).
   const prodNccmEntry = production.entries.get(datasetPath);
@@ -2750,6 +3016,32 @@ export async function runFactConsistencyAudit(input: {
     findings.push(cf);
   }
 
+  // 5f. Phase D.4 entity identity, institutional, geopolitical, technology & character continuity extraction.
+  const addContinuity = (res: { facts: ComparableFact[]; eligibleDocs: string[]; inspectedDocs: string[] }) => {
+    for (const d of res.eligibleDocs) { eligibleDocs.add(d); continuityEligibleDocs.add(d); }
+    for (const d of res.inspectedDocs) { inspectedDocs.add(d); continuityInspectedDocs.add(d); }
+    for (const f of res.facts) {
+      const slot = `${f.source_side}|${f.path}|${f.locator}|${f.entity_id}|${f.predicate}|${f.scope}`;
+      if (existingFactSlots.has(slot)) continue;
+      existingFactSlots.add(slot);
+      facts.push(f);
+    }
+  };
+  addContinuity(await extractContinuityFacts(production, stats, entities));
+  if (input.remodeling) {
+    addContinuity(await extractContinuityFacts(input.remodeling, stats, entities));
+  }
+  const identityRegistry = buildEntityIdentityRegistry({ entities, stats, identityFacts: facts });
+  for (const cf of runContinuityIntegrityChecks({
+    facts,
+    registry: identityRegistry,
+    entities,
+    relationships: input.relationships ?? [],
+    stats,
+  })) {
+    findings.push(cf);
+  }
+
   // 6. Report extraction failures explicitly as INSUFFICIENT_EVIDENCE (never silently claim resolution).
   for (const fail of extractionFailures) {
     findings.push({
@@ -2813,12 +3105,22 @@ export async function runFactConsistencyAudit(input: {
   let insufficientEvidence = 0;
   let rvdFoundationConflict = false;
 
+  // Predicates handled with exemption/exclusivity/capability pairing in runContinuityIntegrityChecks
+  const specializedContinuityPredicates = new Set<FactPredicate>([
+    'law_applicability_rule',
+    'technology_capability_rule',
+    'institutional_leadership_office',
+    'entity_explicit_alias',
+    'entity_historical_name',
+    'entity_aspect_link',
+  ]);
+
   const sortedGroupKeys = [...grouped.keys()].sort(codeUnitCompare);
   for (const gk of sortedGroupKeys) {
     const group = grouped.get(gk)!.sort((x, y) => codeUnitCompare(`${x.path}|${x.locator}`, `${y.path}|${y.locator}`));
     for (let i = 0; i < group.length; i++) {
       for (let j = i + 1; j < group.length; j++) {
-        const res = compareComparableFacts(group[i]!, group[j]!);
+        const res = compareComparableFacts(group[i]!, group[j]!, { registry: identityRegistry });
         comparisons.push(res);
         if (res.outcome === 'COMPATIBLE_AGREEMENT') {
           agreements++;
@@ -2834,8 +3136,9 @@ export async function runFactConsistencyAudit(input: {
         if (res.outcome === 'INCOMPATIBLE_SCOPE' || res.outcome === 'INCOMPATIBLE_UNIT' || res.outcome === 'INCOMPATIBLE_MEASUREMENT') { incompatibleScopeOrUnits++; continue; }
         if (res.outcome === 'HISTORICAL_VARIATION' || res.outcome === 'HISTORICAL_SUPERSEDED') { historicalVariation++; continue; }
         if (res.outcome === 'SCENARIO_OR_ESTIMATE') { scenarioOrEstimate++; continue; }
-        if (res.outcome === 'INSUFFICIENT_EVIDENCE') { insufficientEvidence++; continue; }
+        if (res.outcome === 'INSUFFICIENT_EVIDENCE' || res.outcome === 'INTENTIONAL_AMBIGUITY' || res.outcome === 'UNRELIABLE_NARRATION') { insufficientEvidence++; continue; }
         if (res.outcome !== 'VERIFIED_CONTRADICTION' && res.outcome !== 'POTENTIAL_INCONSISTENCY') continue;
+        if (specializedContinuityPredicates.has(res.a.predicate)) continue;
 
         const [first, second] = codeUnitCompare(`${res.a.path}|${res.a.locator}`, `${res.b.path}|${res.b.locator}`) <= 0
           ? [res.a, res.b]
@@ -2886,7 +3189,8 @@ export async function runFactConsistencyAudit(input: {
   for (const f of facts) {
     factsByPredicate[f.predicate] = (factsByPredicate[f.predicate] ?? 0) + 1;
     const isUnknown = f.value.type === 'null_or_missing'
-      || (f.value.type === 'temporal' && f.value.temporal.precision === 'UNKNOWN');
+      || (f.value.type === 'temporal' && f.value.temporal.precision === 'UNKNOWN')
+      || (f.value.type === 'categorical' && f.value.polarity === 'UNDISCLOSED');
     if (isUnknown) {
       extractedUnknownFacts++;
       unknownFactsByPredicate[f.predicate] = (unknownFactsByPredicate[f.predicate] ?? 0) + 1;
@@ -2912,6 +3216,28 @@ export async function runFactConsistencyAudit(input: {
   const verifiedTemporalRels = rels.filter((r) => isVerifiedTemporalRelationship(r)).length;
   const declaredCausalRels = rels.filter((r) => isVerifiedCausalRelationship(r)).length;
   const candidateCausalRels = rels.filter((r) => isCandidateCausalRelationship(r)).length;
+  const explicitSourceBackedRels = rels.filter((r) => r.verification === 'VERIFIED_SOURCE_GROUNDED' || r.verification === 'DECLARED_PROVENANCE').length;
+  const candidateOnlyRels = rels.filter((r) => r.verification === 'CANDIDATE_HYPOTHESIS').length;
+
+  // Identity resolution coverage (Section 15)
+  let resolvedIdentities = 0;
+  let ambiguousIdentities = 0;
+  let unresolvedIdentities = 0;
+  let explicitAliases = 0;
+  let historicalNames = 0;
+  let undisclosedLineages = 0;
+  for (const rec of identityRegistry.records.values()) {
+    explicitAliases += rec.explicit_aliases.length;
+    historicalNames += rec.historical_names.length;
+    if (rec.has_undisclosed_identity_or_lineage) undisclosedLineages++;
+    const probe = resolveEntityIdentity(identityRegistry, rec.display_name, {
+      includeProposed: rec.authority === 'REMODELING_PROPOSED' || rec.authority === 'PROVISIONAL_OR_HYPOTHETICAL',
+      includeArchived: rec.authority === 'ARCHIVED_SUPERSEDED',
+    });
+    if (probe.status === 'RESOLVED') resolvedIdentities++;
+    else if (probe.status === 'AMBIGUOUS') ambiguousIdentities++;
+    else unresolvedIdentities++;
+  }
 
   const countCorpusDocs = (snap: SourceSnapshot | null | undefined): number => {
     if (!snap) return 0;
@@ -2923,21 +3249,25 @@ export async function runFactConsistencyAudit(input: {
     return count;
   };
   const totalCorpusDocuments = countCorpusDocs(production) + countCorpusDocs(input.remodeling);
-  const populatedFactFamilies = PHASE_D3_FACT_FAMILIES.filter((p) => (factsByPredicate[p] ?? 0) > 0);
-  const populatedAssignedFactFamilies = PHASE_D3_FACT_FAMILIES.filter((p) => (assignedFactsByPredicate[p] ?? 0) > 0);
+  const populatedFactFamilies = PHASE_D4_FACT_FAMILIES.filter((p) => (factsByPredicate[p] ?? 0) > 0);
+  const populatedAssignedFactFamilies = PHASE_D4_FACT_FAMILIES.filter((p) => (assignedFactsByPredicate[p] ?? 0) > 0);
 
   return {
     facts,
     comparisons,
     findings,
+    identityRegistry,
     coverage: {
       total_corpus_documents: totalCorpusDocuments,
       eligible_documents: eligibleDocs.size,
       inspected_documents: inspectedDocs.size,
       temporal_eligible_documents: temporalEligibleDocs.size,
       temporal_inspected_documents: temporalInspectedDocs.size,
-      supported_fact_families: PHASE_D3_FACT_FAMILIES,
+      continuity_eligible_documents: continuityEligibleDocs.size,
+      continuity_inspected_documents: continuityInspectedDocs.size,
+      supported_fact_families: PHASE_D4_FACT_FAMILIES,
       supported_temporal_fact_families: PHASE_D3_TEMPORAL_FAMILIES,
+      supported_continuity_fact_families: PHASE_D4_CONTINUITY_FAMILIES,
       populated_fact_families: populatedFactFamilies,
       populated_assigned_fact_families: populatedAssignedFactFamilies,
       extracted_production_facts: extractedProductionFacts,
@@ -2945,9 +3275,21 @@ export async function runFactConsistencyAudit(input: {
       extracted_assigned_facts: extractedAssignedFacts,
       extracted_unknown_facts: extractedUnknownFacts,
       temporal_facts_by_precision: temporalByPrecision,
+      identity_resolution: {
+        canonical_entities: identityRegistry.records.size,
+        resolved_identities: resolvedIdentities,
+        ambiguous_identities: ambiguousIdentities,
+        unresolved_identities: unresolvedIdentities,
+        explicit_aliases: explicitAliases,
+        historical_names: historicalNames,
+        multi_aspect_links: identityRegistry.linkedAspectPairs.size,
+        undisclosed_lineages: undisclosedLineages,
+      },
       verified_temporal_relationships: verifiedTemporalRels,
       declared_causal_relationships: declaredCausalRels,
       candidate_causal_relationships: candidateCausalRels,
+      explicit_source_backed_relationships: explicitSourceBackedRels,
+      candidate_only_relationships: candidateOnlyRels,
       facts_by_predicate: factsByPredicate,
       assigned_facts_by_predicate: assignedFactsByPredicate,
       unknown_facts_by_predicate: unknownFactsByPredicate,
@@ -2957,6 +3299,7 @@ export async function runFactConsistencyAudit(input: {
       exact_agreements: exactAgreements,
       rounded_agreements: roundedAgreements,
       proposal_comparisons: proposalComparisons,
+      proposal_divergences: proposalComparisons,
       contradictions,
       potential_inconsistencies: potentialInconsistencies,
       incompatible_scope_or_units: incompatibleScopeOrUnits,
