@@ -78,6 +78,9 @@ jobs:
     name: Pipeline, static build and browser tests
     needs: [determinism, analytics]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     env:
       SITE_URL: ${{ vars.SITE_URL }}
     timeout-minutes: 40
@@ -100,11 +103,31 @@ jobs:
           path: .cache/github
           key: github-objects-${{ github.run_id }}
           restore-keys: github-objects-
+      - id: live_baseline
+        name: Phase D.5 — retrieve verified live production baseline artifact (read-only)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASELINE_SITE_URL: ${{ vars.SITE_URL || 'https://statistics.reltroner.com' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/fetch-live-baseline.ts --site-url "$BASELINE_SITE_URL" --out-dir .cache/live-baseline --github-output "$GITHUB_OUTPUT"
       - name: Read-only analysis pipeline (latest main of both sources, pinned at resolution)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELTRONER_PYTHON: python
-        run: npm run pipeline
+          BASELINE_DIR: ${{ steps.live_baseline.outputs.baseline_dir }}
+          BASELINE_REASON: ${{ steps.live_baseline.outputs.reason }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARGS=(--require-production-baseline)
+          if [ -n "${BASELINE_DIR:-}" ]; then
+            ARGS+=(--baseline-dir "$BASELINE_DIR")
+          elif [ -n "${BASELINE_REASON:-}" ]; then
+            ARGS+=(--baseline-unavailable-reason "$BASELINE_REASON")
+          fi
+          node scripts/pipeline.ts "${ARGS[@]}"
       - name: Type check
         run: npm run typecheck
       - name: Install Chromium for PDF printing and browser tests

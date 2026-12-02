@@ -440,6 +440,255 @@
             ],
             "additionalProperties": false
           }
+        },
+        "evaluated_claim_pairs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "entity_id": {
+                "type": "string"
+              },
+              "predicate": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string"
+              },
+              "temporal_ref": {
+                "type": "string"
+              },
+              "operand_a": {
+                "type": "object",
+                "properties": {
+                  "side": {
+                    "type": "string",
+                    "enum": [
+                      "production",
+                      "remodeling"
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "slot": {
+                    "type": "string"
+                  },
+                  "rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "unit": {
+                    "type": "string"
+                  },
+                  "denominator": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "measurement_context": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "authority": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "side",
+                  "path",
+                  "slot",
+                  "rule_id",
+                  "unit",
+                  "denominator",
+                  "measurement_context",
+                  "authority"
+                ],
+                "additionalProperties": false
+              },
+              "operand_b": {
+                "type": "object",
+                "properties": {
+                  "side": {
+                    "type": "string",
+                    "enum": [
+                      "production",
+                      "remodeling"
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "slot": {
+                    "type": "string"
+                  },
+                  "rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "unit": {
+                    "type": "string"
+                  },
+                  "denominator": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "measurement_context": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "authority": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "side",
+                  "path",
+                  "slot",
+                  "rule_id",
+                  "unit",
+                  "denominator",
+                  "measurement_context",
+                  "authority"
+                ],
+                "additionalProperties": false
+              },
+              "outcome": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "entity_id",
+              "predicate",
+              "scope",
+              "temporal_ref",
+              "operand_a",
+              "operand_b",
+              "outcome"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "invariant_evaluations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "rule_id": {
+                "type": "string"
+              },
+              "side": {
+                "type": "string",
+                "enum": [
+                  "production",
+                  "remodeling"
+                ]
+              },
+              "entity_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "locator": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "EXECUTED_PASS",
+                  "EXECUTED_FAIL",
+                  "SKIPPED",
+                  "UNSUPPORTED_INPUT",
+                  "MISSING_OPERAND",
+                  "EXTRACTION_FAILURE",
+                  "RULE_RETIRED",
+                  "APPLICABILITY_CHANGED"
+                ]
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "rule_id",
+              "side",
+              "entity_id",
+              "path",
+              "locator",
+              "status",
+              "detail"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "rule_executions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "rule_id": {
+                "type": "string"
+              },
+              "family": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "EXECUTED",
+                  "SKIPPED",
+                  "NOT_APPLICABLE",
+                  "FAILED"
+                ]
+              },
+              "facts_extracted": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "checks_evaluated": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "rule_id",
+              "family",
+              "status",
+              "facts_extracted",
+              "checks_evaluated",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
         }
       },
       "required": [
@@ -901,6 +1150,21 @@
                       "type": "string"
                     },
                     "temporal_ref": {
+                      "type": "string"
+                    },
+                    "rule_id": {
+                      "type": "string"
+                    },
+                    "slot": {
+                      "type": "string"
+                    },
+                    "denominator": {
+                      "type": "string"
+                    },
+                    "measurement_context": {
+                      "type": "string"
+                    },
+                    "authority": {
                       "type": "string"
                     }
                   },

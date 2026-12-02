@@ -161,6 +161,12 @@ export interface NarrativeClaimContext {
   scope: string;
   unit: string;
   temporal_ref: string;
+  /** Phase D.5 acceptance: additive claim-level provenance for exact pair resolution & collision-free issue lineage. */
+  rule_id?: string;
+  slot?: string;
+  denominator?: string;
+  measurement_context?: string;
+  authority?: string;
 }
 
 export interface NarrativePassageRef {

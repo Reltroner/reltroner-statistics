@@ -32,15 +32,23 @@ import {
 import {
   CLAIM_SLOT_STATUSES,
   FINDING_LIFECYCLE_STATES,
+  INVARIANT_EVALUATION_STATUSES,
+  LIFECYCLE_BASELINE_PROVENANCES,
   LIFECYCLE_COVERAGE_STATUSES,
   LIFECYCLE_SCHEMA,
   LIFECYCLE_TRANSITION_BASES,
   REOPENING_STATUSES,
+  RULE_EXECUTION_STATUSES,
+  type ClaimOperandRef,
   type ClaimSlotStatus,
+  type EvaluatedClaimPair,
   type EvaluatedClaimSlot,
   type FindingLifecycleArtifact,
   type FindingLifecycleState,
   type FindingLifecycleTransition,
+  type InvariantEvaluationRecord,
+  type InvariantEvaluationStatus,
+  type LifecycleBaselineProvenance,
   type LifecycleBaselineStalenessResult,
   type LifecycleCoverageStatus,
   type LifecycleTransitionBasis,
@@ -48,6 +56,8 @@ import {
   type PublishedExtractionFailure,
   type PublishedFactAuditCoverage,
   type ReopeningStatus,
+  type RuleExecutionRecord,
+  type RuleExecutionStatus,
   type SnapshotLifecycleIdentity,
   type VerifiedResolutionHistoryEntry,
 } from '../../domain/lifecycle.ts';
@@ -170,6 +180,8 @@ export {
   EXPLICITLY_UNSUPPORTED_FORMATS,
   EXPLICITLY_UNSUPPORTED_TEMPORAL_FORMATS,
   FINDING_LIFECYCLE_STATES,
+  INVARIANT_EVALUATION_STATUSES,
+  LIFECYCLE_BASELINE_PROVENANCES,
   LIFECYCLE_COVERAGE_STATUSES,
   LIFECYCLE_SCHEMA,
   LIFECYCLE_TRANSITION_BASES,
@@ -179,6 +191,7 @@ export {
   PHASE_D4_CONTINUITY_FAMILIES,
   PHASE_D4_FACT_FAMILIES,
   REOPENING_STATUSES,
+  RULE_EXECUTION_STATUSES,
   extractNarrativeKnowledge,
   runNarrativeAudit,
   runNarrativeAuditWithCoverage,
@@ -240,6 +253,7 @@ export type {
   CategoricalExclusivity,
   CategoricalFactValue,
   CategoricalPolarity,
+  ClaimOperandRef,
   ClaimSlotStatus,
   ComparableFact,
   ComputeFindingLifecycleInput,
@@ -252,6 +266,7 @@ export type {
   EntityResolutionResult,
   EntityResolutionStatus,
   EpistemicRelationCategory,
+  EvaluatedClaimPair,
   EvaluatedClaimSlot,
   ExplicitAliasEvidence,
   FactComparisonOutcome,
@@ -265,6 +280,9 @@ export type {
   HistoricalNameEvidence,
   IdentityEvidenceAuthority,
   IdentityFactInput,
+  InvariantEvaluationRecord,
+  InvariantEvaluationStatus,
+  LifecycleBaselineProvenance,
   LifecycleBaselineStalenessResult,
   LifecycleCoverageStatus,
   LifecycleSnapshotInput,
@@ -276,6 +294,8 @@ export type {
   PublishedFactAuditCoverage,
   RelationshipAttributionContext,
   ReopeningStatus,
+  RuleExecutionRecord,
+  RuleExecutionStatus,
   SnapshotLifecycleIdentity,
   StrictTemporalEdge,
   TechCompatibilityResult,
@@ -615,7 +635,7 @@ export async function buildCreativeIntelligenceArtifact(input: {
   const generated_at = input.generatedAt ?? production.identity.committed_at ?? '1970-01-01T00:00:00Z';
 
   const { entities, relationships } = await extractNarrativeKnowledge({ audit, stats, production, remodeling });
-  const { findings: audit_findings, factAudit, rulesExecuted } = await runNarrativeAuditWithCoverage({
+  const { findings: audit_findings, factAudit, rulesExecuted, invariantsEvaluated, ruleExecutions } = await runNarrativeAuditWithCoverage({
     production,
     remodeling,
     audit,
@@ -625,7 +645,7 @@ export async function buildCreativeIntelligenceArtifact(input: {
     entities,
     relationships,
   });
-  const coverage = buildPublishedFactAuditCoverage(factAudit, rulesExecuted);
+  const coverage = buildPublishedFactAuditCoverage(factAudit, rulesExecuted, invariantsEvaluated, ruleExecutions);
   const opportunities = await discoverCreativeOpportunities({ production, remodeling, stats, entities, relationships });
   const refactoring_plans = await buildRefactoringPlans({ graph, entities, audit, stats, production, remodeling });
   const scenarios = await buildRemodelingScenarios({ audit, stats, qaProduction, qaRemodeling, graph, entities, relationships, production, remodeling });

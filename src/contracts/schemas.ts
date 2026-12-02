@@ -25,10 +25,13 @@ import {
 import {
   CLAIM_SLOT_STATUSES,
   FINDING_LIFECYCLE_STATES,
+  INVARIANT_EVALUATION_STATUSES,
+  LIFECYCLE_BASELINE_PROVENANCES,
   LIFECYCLE_COVERAGE_STATUSES,
   LIFECYCLE_SCHEMA,
   LIFECYCLE_TRANSITION_BASES,
   REOPENING_STATUSES,
+  RULE_EXECUTION_STATUSES,
 } from '../domain/lifecycle.ts';
 import {
   CONSEQUENCE_DIMENSIONS,
@@ -486,6 +489,11 @@ export const NarrativeAuditFindingSchema = z.object({
       scope: z.string(),
       unit: z.string(),
       temporal_ref: z.string(),
+      rule_id: z.string().optional(),
+      slot: z.string().optional(),
+      denominator: z.string().optional(),
+      measurement_context: z.string().optional(),
+      authority: z.string().optional(),
     }).optional(),
   })),
   conflict_hypothesis: z.string(),
@@ -730,6 +738,50 @@ export const PublishedFactAuditCoverageSchema = z.object({
     paths: z.array(z.string()),
     status: z.enum(CLAIM_SLOT_STATUSES),
   })),
+  evaluated_claim_pairs: z.array(z.object({
+    entity_id: z.string(),
+    predicate: z.string(),
+    scope: z.string(),
+    temporal_ref: z.string(),
+    operand_a: z.object({
+      side: z.enum(['production', 'remodeling']),
+      path: z.string(),
+      slot: z.string(),
+      rule_id: z.string().nullable(),
+      unit: z.string(),
+      denominator: z.string().nullable(),
+      measurement_context: z.string().nullable(),
+      authority: z.string().nullable(),
+    }),
+    operand_b: z.object({
+      side: z.enum(['production', 'remodeling']),
+      path: z.string(),
+      slot: z.string(),
+      rule_id: z.string().nullable(),
+      unit: z.string(),
+      denominator: z.string().nullable(),
+      measurement_context: z.string().nullable(),
+      authority: z.string().nullable(),
+    }),
+    outcome: z.string(),
+  })).optional(),
+  invariant_evaluations: z.array(z.object({
+    rule_id: z.string(),
+    side: z.enum(['production', 'remodeling']),
+    entity_id: z.string().nullable(),
+    path: z.string(),
+    locator: z.string(),
+    status: z.enum(INVARIANT_EVALUATION_STATUSES),
+    detail: z.string(),
+  })).optional(),
+  rule_executions: z.array(z.object({
+    rule_id: z.string(),
+    family: z.string(),
+    status: z.enum(RULE_EXECUTION_STATUSES),
+    facts_extracted: z.number().int().nonnegative(),
+    checks_evaluated: z.number().int().nonnegative(),
+    reason: z.string().nullable(),
+  })).optional(),
 });
 
 export const CreativeArtifactSchema = z.object({
@@ -865,6 +917,11 @@ export const SnapshotLifecycleIdentitySchema = z.object({
   creative_semantic_digest: sha256,
   audit_semantic_digest: sha256,
   manifest_sha256: sha256.nullable(),
+  provenance: z.enum(LIFECYCLE_BASELINE_PROVENANCES).optional(),
+  verified_deployment_run_id: z.number().int().positive().nullable().optional(),
+  verified_artifact_id: z.number().int().positive().nullable().optional(),
+  verified_artifact_name: z.string().nullable().optional(),
+  verified_deployment_job: z.string().nullable().optional(),
 });
 
 export const FindingLifecycleTransitionSchema = z.object({
@@ -911,6 +968,7 @@ export const FindingLifecycleArtifactSchema = z.object({
   rules_version: z.string().min(1),
   generated_at: z.string(),
   baseline_status: z.enum(['BASELINE_VERIFIED', 'BASELINE_UNAVAILABLE']),
+  baseline_provenance: z.enum(LIFECYCLE_BASELINE_PROVENANCES).optional(),
   baseline_unavailable_reason: z.string().nullable(),
   current_snapshot: SnapshotLifecycleIdentitySchema,
   baseline_snapshot: SnapshotLifecycleIdentitySchema.nullable(),

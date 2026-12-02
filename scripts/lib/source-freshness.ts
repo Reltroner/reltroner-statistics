@@ -829,7 +829,7 @@ export async function verifyPublishEligibility(opts: VerifyPublishEligibilityOpt
             reason: `Candidate lifecycle.json failed schema validation: ${lcParsed.error.issues[0]?.message ?? 'invalid schema'}`,
           };
         }
-        const staleness = checkLifecycleBaselineStaleness(lcParsed.data, liveRead.identity);
+        const staleness = checkLifecycleBaselineStaleness(lcParsed.data, liveRead.identity, { requireLiveProvenance: true });
         if (staleness.stale) {
           return {
             ...base,

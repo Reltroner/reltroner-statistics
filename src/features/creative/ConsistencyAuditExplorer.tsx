@@ -74,6 +74,9 @@ export default function ConsistencyAuditExplorer({ findings, lifecycle = null, c
                 {lifecycle && (
                   <>
                     <span className="rs-pill font-mono text-[0.7rem]">{lifecycle.baseline_status}</span>
+                    {lifecycle.baseline_provenance && (
+                      <span className="rs-pill font-mono text-[0.7rem]">{lifecycle.baseline_provenance}</span>
+                    )}
                     <span className="rs-pill font-mono text-[0.7rem]">{lifecycle.reopening_history_status}</span>
                     {lifecycle.change_attribution.snapshot_unchanged && (
                       <span className="rs-pill text-[0.7rem]">Snapshot unchanged</span>

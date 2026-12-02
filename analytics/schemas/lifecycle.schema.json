@@ -21,6 +21,15 @@
         "BASELINE_UNAVAILABLE"
       ]
     },
+    "baseline_provenance": {
+      "type": "string",
+      "enum": [
+        "LIVE_PRODUCTION_DEPLOYED_BASELINE",
+        "VERIFIED_HISTORICAL_ARTIFACT",
+        "LOCAL_ANALYSIS_BASELINE",
+        "UNAVAILABLE"
+      ]
+    },
     "baseline_unavailable_reason": {
       "type": [
         "string",
@@ -74,6 +83,51 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "provenance": {
+          "type": "string",
+          "enum": [
+            "LIVE_PRODUCTION_DEPLOYED_BASELINE",
+            "VERIFIED_HISTORICAL_ARTIFACT",
+            "LOCAL_ANALYSIS_BASELINE",
+            "UNAVAILABLE"
+          ]
+        },
+        "verified_deployment_run_id": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verified_artifact_id": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verified_artifact_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verified_deployment_job": {
+          "type": [
+            "string",
+            "null"
           ]
         }
       },
@@ -138,6 +192,51 @@
                 {
                   "type": "null"
                 }
+              ]
+            },
+            "provenance": {
+              "type": "string",
+              "enum": [
+                "LIVE_PRODUCTION_DEPLOYED_BASELINE",
+                "VERIFIED_HISTORICAL_ARTIFACT",
+                "LOCAL_ANALYSIS_BASELINE",
+                "UNAVAILABLE"
+              ]
+            },
+            "verified_deployment_run_id": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "verified_artifact_id": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "verified_artifact_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "verified_deployment_job": {
+              "type": [
+                "string",
+                "null"
               ]
             }
           },
@@ -626,6 +725,7 @@
               "SOURCE_CORRECTION_VERIFIED",
               "SOURCE_DELETED",
               "DOCUMENT_RELOCATION_VERIFIED",
+              "AMBIGUOUS_RELOCATION",
               "ENTITY_RECLASSIFICATION",
               "UNSUPPORTED_SOURCE_FORMAT",
               "EXTRACTION_FAILURE",
