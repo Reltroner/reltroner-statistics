@@ -31,12 +31,16 @@ import { parseFrontmatter } from '../markdown.ts';
 import { slug } from '../observations.ts';
 import type { ComparableFact, FactNarrativeFraming } from './fact-consistency.ts';
 import {
+  areLinkedAspectDossiers,
+  checkTechCapabilityCompatibility,
   normalizeNameKey,
+  resolveEntityIdentity,
   type CategoricalFactValue,
   type CategoricalPolarity,
   type ContinuityFactPredicate,
   type EntityIdentityRegistry,
 } from './continuity-contracts.ts';
+import { authoritativeHardBounds, parseBacAcExpression } from './temporal-contracts.ts';
 
 const CONTINUITY_PREFIXES = [
   'content/characters/',
@@ -182,7 +186,10 @@ export function resolveDocCanonicalEntity(
     if (knownCountrySlugs.has(stemSlug)) return { id: `nar:nation:${stemSlug}`, label: titleStr, docRole: 'sovereign_country' };
     if (stem.includes('-vs-')) return { id: `nar:conflict:${stemSlug}`, label: titleStr, docRole: 'bilateral_conflict_dossier' };
     if (stem === 'henchoway' || stem === 'bureaucracy-bros') return { id: `nar:faction:${stemSlug}`, label: titleStr, docRole: 'non_sovereign_faction' };
-    return { id: `nar:principle:${stemSlug}`, label: titleStr, docRole: 'worldbuilding_framework' };
+    if (/(?:sovereignty-forms|civilizations|international-family|eternal-civilization|pressure|framework|guide|overview|map)$/.test(stemSlug)) {
+      return { id: `nar:principle:${stemSlug}`, label: titleStr, docRole: 'worldbuilding_framework' };
+    }
+    return { id: `nar:faction:${stemSlug}`, label: titleStr, docRole: 'uncertain_faction' };
   }
   if (docPath.startsWith('content/technologies/')) return { id: `nar:technology:${stemSlug}`, label: titleStr, docRole: 'technology' };
   if (docPath.startsWith('content/places/')) {
@@ -810,12 +817,23 @@ export async function extractContinuityFacts(
           framingOverride: ctx.framing,
         });
       }
-      const officeDir = /^(?:[-*]\s*)?(Exclusive\s+Office|Officeholder)\s*:\s*([^|]+?)\s*\|\s*holder=([^|]+?)\s*(?:\|\s*period=([^|]+))?$/i.exec(text);
+      const officeDir = /^(?:[-*]\s*)?(Exclusive\s+Office|Officeholder)\s*:\s*([^|]+?)\s*\|\s*holder=([^|]+?)(?:\s*\|\s*(.+))?$/i.exec(text);
       if (officeDir) {
         const isExclusive = /exclusive/i.test(officeDir[1]!);
         const officeName = officeDir[2]!.trim();
         const holderName = officeDir[3]!.trim();
-        const period = officeDir[4]?.trim() || 'CURRENT_CANON';
+        let period = 'CURRENT_CANON';
+        let jurisdiction: string | undefined;
+        if (officeDir[4]) {
+          for (const seg of officeDir[4].split('|')) {
+            const kv = /^\s*([a-z_]+)\s*=\s*(.+?)\s*$/i.exec(seg);
+            if (!kv) continue;
+            const k = kv[1]!.toLowerCase();
+            const v = kv[2]!.trim();
+            if (k === 'period') period = v;
+            else if (k === 'jurisdiction') jurisdiction = v.toLowerCase();
+          }
+        }
         pushCat({
           predicate: 'institutional_leadership_office',
           cat: {
@@ -823,6 +841,7 @@ export async function extractContinuityFacts(
             semantic_kind: isExclusive ? 'EXCLUSIVE_EXECUTIVE_AUTHORITY' : 'ADMINISTRATIVE_STATUS',
             exclusivity: isExclusive ? 'EXCLUSIVE_SINGLE_HOLDER' : 'COMPATIBLE_MULTI_ROLE',
             polarity: 'AFFIRMED',
+            ...(jurisdiction ? { jurisdiction } : {}),
           },
           scope: `office:${slug(officeName).slice(0, 45)}`,
           temporal_ref: period,
@@ -862,12 +881,31 @@ export async function extractContinuityFacts(
           framingOverride: ctx.framing,
         });
       }
-      const techDir = /^(?:[-*]\s*)?(Technology\s+Restriction|Technology\s+Capability|Technology\s+Usage)\s*:\s*([a-z0-9:_-]+)\s*\|\s*([^|]+?)\s*(?:\|\s*period=([^|]+))?$/i.exec(text);
+      const techDir = /^(?:[-*]\s*)?(Technology\s+Restriction|Technology\s+Capability|Technology\s+Usage)\s*:\s*([a-z0-9:_-]+)\s*\|\s*([^|]+?)(?:\s*\|\s*(.+))?$/i.exec(text);
       if (techDir) {
         const kindWord = techDir[1]!.toLowerCase();
         const capScope = `tech:${techDir[2]!.toLowerCase()}`;
         const desc = techDir[3]!.trim();
-        const period = techDir[4]?.trim() || 'CURRENT_CANON';
+        let period = 'CURRENT_CANON';
+        let version: string | undefined;
+        let operatingContext: string | undefined;
+        let applicability: string | undefined;
+        let jurisdiction: string | undefined;
+        let exceptionScope: string | undefined;
+        if (techDir[4]) {
+          for (const seg of techDir[4].split('|')) {
+            const kv = /^\s*([a-z_]+)\s*=\s*(.+?)\s*$/i.exec(seg);
+            if (!kv) continue;
+            const k = kv[1]!.toLowerCase();
+            const v = kv[2]!.trim();
+            if (k === 'period') period = v;
+            else if (k === 'version') version = v;
+            else if (k === 'context' || k === 'operating_context') operatingContext = v;
+            else if (k === 'applicability' || k === 'scope') applicability = v;
+            else if (k === 'jurisdiction') jurisdiction = v.toLowerCase();
+            else if (k === 'exception' || k === 'exception_scope') exceptionScope = v;
+          }
+        }
         const isUsage = kindWord.includes('usage');
         const isProhibited = kindWord.includes('restriction') || /\b(?:cannot|prohibited|impossible|forbidden|restricted\s+from|unable\s+to)\b/i.test(desc);
         pushCat({
@@ -876,6 +914,11 @@ export async function extractContinuityFacts(
             value: desc,
             semantic_kind: isUsage ? 'TECHNOLOGY_USAGE' : 'TECHNOLOGY_CAPABILITY',
             polarity: isUsage ? 'USED_OR_CLAIMED' : isProhibited ? 'PROHIBITED' : 'AFFIRMED',
+            ...(version ? { version } : {}),
+            ...(operatingContext ? { operating_context: operatingContext } : {}),
+            ...(applicability ? { applicability } : {}),
+            ...(jurisdiction ? { jurisdiction } : {}),
+            ...(exceptionScope ? { exception_scope: exceptionScope } : {}),
           },
           scope: capScope,
           temporal_ref: period,
@@ -995,10 +1038,57 @@ function resolveAffected(
   return [...out].sort(codeUnitCompare);
 }
 
+const UNKNOWN_TEMPORAL_REF_RE = /^(?:unknown|unspecified|unassigned|n\/a|none|tbd|historical_era)$/i;
+
+/**
+ * Determine whether two temporal reference strings have verified applicable temporal overlap.
+ * Exact matches (excluding unknown/unspecified eras) overlap; distinct BAC/AC expressions overlap
+ * ONLY when both parse to authoritative hard-bounded intervals with non-empty intersection.
+ */
+function hasVerifiedTemporalOverlap(refA: string, refB: string): boolean {
+  const a = refA.trim();
+  const b = refB.trim();
+  if (!a || !b || UNKNOWN_TEMPORAL_REF_RE.test(a) || UNKNOWN_TEMPORAL_REF_RE.test(b)) return false;
+  if (a === b) return true;
+  const pa = parseBacAcExpression(a);
+  const pb = parseBacAcExpression(b);
+  if (pa && pb && pa.calendar === pb.calendar) {
+    const ba = authoritativeHardBounds(pa);
+    const bb = authoritativeHardBounds(pb);
+    if (ba && bb) {
+      return ba.min <= bb.max && bb.min <= ba.max;
+    }
+  }
+  return false;
+}
+
+/**
+ * Determine whether a legal exemption's declared temporal scope actually covers `ruleTemporalRef`.
+ * NEVER broadens a historical exemption (e.g. `983 BAC` or `990–980 BAC`) into an unconditional
+ * `CURRENT_CANON` or out-of-period exemption.
+ */
+function exemptionCoversPeriod(exemptionPeriod: string, rulePeriod: string): boolean {
+  const ex = exemptionPeriod.trim();
+  const ru = rulePeriod.trim();
+  if (!ex || !ru || UNKNOWN_TEMPORAL_REF_RE.test(ex) || UNKNOWN_TEMPORAL_REF_RE.test(ru)) return false;
+  if (ex === ru) return true;
+  const pEx = parseBacAcExpression(ex);
+  const pRu = parseBacAcExpression(ru);
+  if (pEx && pRu && pEx.calendar === pRu.calendar) {
+    const bEx = authoritativeHardBounds(pEx);
+    const bRu = authoritativeHardBounds(pRu);
+    if (bEx && bRu) {
+      return bEx.min <= bRu.min && bRu.max <= bEx.max;
+    }
+  }
+  return false;
+}
+
 /**
  * Cross-document institutional, technology-capability, and exclusive-office continuity checks
  * operating over extracted `ComparableFact` records (never inventing canon, preserving exemptions,
- * jurisdictions, periods, and Section 10 semantic boundaries).
+ * jurisdictions, periods, documented aliases, technology version/context compatibility, and
+ * Section 10 semantic boundaries).
  */
 export function runContinuityIntegrityChecks(input: {
   facts: readonly ComparableFact[];
@@ -1007,7 +1097,7 @@ export function runContinuityIntegrityChecks(input: {
   relationships: readonly NarrativeRelationship[];
   stats: StatisticsDataset;
 }): Array<Omit<NarrativeAuditFinding, 'id'> & { key: string }> {
-  const { entities, stats } = input;
+  const { entities, stats, registry } = input;
   const facts = [...input.facts].sort((a, b) =>
     codeUnitCompare(
       `${a.source_side}|${a.entity_id}|${a.predicate}|${a.scope}|${a.temporal_ref}|${a.path}|${a.locator}|${a.quote}`,
@@ -1016,25 +1106,44 @@ export function runContinuityIntegrityChecks(input: {
   );
   const findings: Array<Omit<NarrativeAuditFinding, 'id'> & { key: string }> = [];
 
-  // Index authoritative legal exemptions: `(scope, jurisdiction, temporal_ref, target)`
-  const exemptions = new Set<string>();
+  // Index authoritative production legal exemptions strictly by `(scope, jurisdiction, temporal_ref, target)`.
+  // NEVER broaden a historical exemption into unconditional CURRENT_CANON.
+  const exemptions: Array<{ scope: string; jurisdiction: string; temporal_ref: string; target: string }> = [];
   for (const f of facts) {
     if (!isAuthProd(f)) continue;
     if (f.predicate !== 'law_applicability_rule' || f.value.type !== 'categorical') continue;
-    if (f.value.exemption_target) {
-      const jur = f.value.jurisdiction ?? '*';
-      exemptions.add(`${f.scope}|${jur}|${f.temporal_ref}|${f.value.exemption_target}`);
-      exemptions.add(`${f.scope}|${jur}|CURRENT_CANON|${f.value.exemption_target}`);
+    if (f.value.exemption_target && f.value.jurisdiction) {
+      exemptions.push({
+        scope: f.scope,
+        jurisdiction: f.value.jurisdiction,
+        temporal_ref: f.temporal_ref,
+        target: f.value.exemption_target,
+      });
     }
   }
 
-  const isExempt = (entityId: string, scope: string, jurisdiction: string | undefined, temporalRef: string): boolean => {
-    const jur = jurisdiction ?? '*';
-    return exemptions.has(`${scope}|${jur}|${temporalRef}|${entityId}`)
-      || exemptions.has(`${scope}|${jur}|CURRENT_CANON|${entityId}`);
+  const sameCanonicalTarget = (aId: string, bId: string): boolean => {
+    if (aId === bId) return true;
+    const normId = (id: string) => (id.startsWith('country:') && registry.records.has(`nar:nation:${id.replace(/^country:/, '')}`)
+      ? `nar:nation:${id.replace(/^country:/, '')}`
+      : id);
+    const na = normId(aId);
+    const nb = normId(bId);
+    if (na === nb) return true;
+    return areLinkedAspectDossiers(registry, na, nb);
   };
 
-  // A. Institutional applicable-rule conflicts (same entity, same rule scope, same jurisdiction, same period, opposite polarity, NO exemption)
+  const isExempt = (entityId: string, scope: string, jurisdiction: string | undefined, temporalRef: string): boolean => {
+    if (!jurisdiction) return false;
+    return exemptions.some((ex) =>
+      ex.scope === scope
+      && ex.jurisdiction === jurisdiction
+      && sameCanonicalTarget(ex.target, entityId)
+      && exemptionCoversPeriod(ex.temporal_ref, temporalRef),
+    );
+  };
+
+  // A. Institutional applicable-rule conflicts (same entity, same rule scope, same jurisdiction, same period, opposite polarity, NO applicable exemption)
   const rulesByBucket = new Map<string, ComparableFact[]>();
   for (const f of facts) {
     if (!isAuthProd(f)) continue;
@@ -1072,7 +1181,7 @@ export function runContinuityIntegrityChecks(input: {
     });
   }
 
-  // B. Technology capability restriction vs documented actual usage (same entity, same capability scope, same period, authoritative production)
+  // B. Technology capability restriction vs documented actual usage (same entity, same capability scope, same period, compatible version/applicability/operating context)
   const techByBucket = new Map<string, ComparableFact[]>();
   for (const f of facts) {
     if (!isAuthProd(f)) continue;
@@ -1086,63 +1195,111 @@ export function runContinuityIntegrityChecks(input: {
     const restrictions = list.filter((f) => f.value.type === 'categorical' && f.value.semantic_kind === 'TECHNOLOGY_CAPABILITY' && (f.value.polarity === 'PROHIBITED' || f.value.polarity === 'DENIED'));
     const usages = list.filter((f) => f.value.type === 'categorical' && f.value.semantic_kind === 'TECHNOLOGY_USAGE' && (f.value.polarity === 'USED_OR_CLAIMED' || f.value.polarity === 'AFFIRMED'));
     if (restrictions.length === 0 || usages.length === 0) continue;
-    const r = restrictions[0]!;
-    const u = usages[0]!;
-    if (r.path === u.path && r.locator === u.locator) continue;
-    findings.push({
-      key: `tech-capability-usage-conflict:${r.entity_id}:${r.scope}:${r.temporal_ref}`,
-      category: 'TECHNOLOGY_CAPABILITY_CONTRADICTION',
-      classification: 'VERIFIED_CONTRADICTION',
-      severity: 'HIGH',
-      title: `Technology capability restriction violated by documented usage for ${r.entity_label} (${r.scope})`,
-      affected_entities: resolveAffected([r.entity_id], entities, stats),
-      passages: [continuityPassage(r), continuityPassage(u)],
-      conflict_hypothesis: `Authoritative source ${r.path} documents a capability restriction (${r.value.type === 'categorical' ? r.value.value : ''}) for ${r.entity_label}, while ${u.path} documents active usage (${u.value.type === 'categorical' ? u.value.value : ''}) in the same period (${r.temporal_ref}).`,
-      storytelling_context: 'Capability restrictions and documented actual usages must remain mutually consistent within the same canon scope and period.',
-      review_guidance: `Verify whether ${u.path} reflects an exemption/upgrade or contradicts the documented technology limit in ${r.path}.`,
-      is_defect: true,
-      evidence_mode: 'CROSS_CLAIM',
-    });
+    const emittedKeys = new Set<string>();
+    for (const r of restrictions) {
+      if (r.value.type !== 'categorical') continue;
+      for (const u of usages) {
+        if (u.value.type !== 'categorical') continue;
+        if (r.path === u.path && r.locator === u.locator) continue;
+        const compat = checkTechCapabilityCompatibility(r.value, u.value, r.entity_id);
+        if (!compat.compatible) continue;
+        const key = `tech-capability-usage-conflict:${r.entity_id}:${r.scope}:${r.temporal_ref}`;
+        if (emittedKeys.has(key)) continue;
+        emittedKeys.add(key);
+        findings.push({
+          key,
+          category: 'TECHNOLOGY_CAPABILITY_CONTRADICTION',
+          classification: 'VERIFIED_CONTRADICTION',
+          severity: 'HIGH',
+          title: `Technology capability restriction violated by documented usage for ${r.entity_label} (${r.scope})`,
+          affected_entities: resolveAffected([r.entity_id], entities, stats),
+          passages: [continuityPassage(r), continuityPassage(u)],
+          conflict_hypothesis: `Authoritative source ${r.path} documents a capability restriction (${r.value.value}) for ${r.entity_label}, while ${u.path} documents active usage (${u.value.value}) under compatible version, scope, operating context, and period (${r.temporal_ref}).`,
+          storytelling_context: 'Capability restrictions and documented actual usages must remain mutually consistent when sharing compatible version, applicability, operating context, and period.',
+          review_guidance: `Verify whether ${u.path} reflects an exemption/upgrade or contradicts the documented technology limit in ${r.path}.`,
+          is_defect: true,
+          evidence_mode: 'CROSS_CLAIM',
+        });
+      }
+    }
   }
 
-  // C. Exclusive single-holder office conflicts in the SAME period (while allowing different officeholders in different periods & compatible multi-roles)
+  // C. Exclusive single-holder office conflicts:
+  //    1. Resolve explicitly documented production-authoritative aliases via `registry` BEFORE treating
+  //       differently written holder names as distinct people (never infer identity from name similarity!).
+  //    2. Require compatible jurisdiction AND verified applicable temporal overlap.
   const exclusiveOffices = new Map<string, ComparableFact[]>();
   for (const f of facts) {
     if (!isAuthProd(f)) continue;
     if (f.predicate !== 'institutional_leadership_office' || f.value.type !== 'categorical') continue;
     if (f.value.exclusivity !== 'EXCLUSIVE_SINGLE_HOLDER') continue;
-    const k = `${f.entity_id}|${f.scope}|${f.temporal_ref}`;
+    const k = `${f.entity_id}|${f.scope}`;
     const list = exclusiveOffices.get(k) ?? [];
     list.push(f);
     exclusiveOffices.set(k, list);
   }
-  for (const [, list] of exclusiveOffices) {
-    const distinctHolders = new Map<string, ComparableFact>();
-    for (const f of list) {
-      if (f.value.type !== 'categorical') continue;
-      const hk = normalizeNameKey(f.value.value);
-      if (hk && !distinctHolders.has(hk)) distinctHolders.set(hk, f);
-    }
-    if (distinctHolders.size < 2) continue;
-    const holders = [...distinctHolders.values()];
-    const a = holders[0]!;
-    const b = holders[1]!;
-    const nameA = a.value.type === 'categorical' ? a.value.value : '';
-    const nameB = b.value.type === 'categorical' ? b.value.value : '';
-    findings.push({
-      key: `exclusive-office-conflict:${a.entity_id}:${a.scope}:${a.temporal_ref}:${normalizeNameKey(nameA)}:${normalizeNameKey(nameB)}`,
-      category: 'RELATIONSHIP_INCONSISTENCY',
-      classification: 'VERIFIED_CONTRADICTION',
-      severity: 'HIGH',
-      title: `Conflicting exclusive officeholders for ${a.entity_label} (${a.scope}, ${a.temporal_ref}): ${nameA} vs ${nameB}`,
-      affected_entities: resolveAffected([a.entity_id], entities, stats),
-      passages: [continuityPassage(a), continuityPassage(b)],
-      conflict_hypothesis: `An explicitly exclusive single-holder office (${a.scope}) for ${a.entity_label} in period ${a.temporal_ref} is simultaneously assigned to ${nameA} and ${nameB}.`,
-      storytelling_context: 'Different people may hold an office across different periods, and compatible roles may coexist, but an explicitly exclusive office cannot have conflicting holders in the same period.',
-      review_guidance: `Verify tenure periods or reconcile the conflicting officeholder statements across ${a.path} and ${b.path}.`,
-      is_defect: true,
-      evidence_mode: 'CROSS_CLAIM',
+  const resolveHolderKey = (holderName: string, temporalRef: string): { key: string; ambiguous: boolean } => {
+    const res = resolveEntityIdentity(registry, holderName, {
+      temporalRef,
+      followAspectLink: true,
+      includeProposed: false,
+      includeArchived: false,
     });
+    if (res.status === 'RESOLVED' && res.canonical_id) {
+      return { key: `canonical:${res.canonical_id}`, ambiguous: false };
+    }
+    if (res.status === 'AMBIGUOUS') {
+      return { key: `ambiguous:${res.candidate_ids.join(',')}`, ambiguous: true };
+    }
+    return { key: `raw:${normalizeNameKey(holderName)}`, ambiguous: false };
+  };
+  for (const [, list] of exclusiveOffices) {
+    const emittedKeys = new Set<string>();
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i]!;
+      if (a.value.type !== 'categorical') continue;
+      for (let j = i + 1; j < list.length; j++) {
+        const b = list[j]!;
+        if (b.value.type !== 'categorical') continue;
+        if (a.path === b.path && a.locator === b.locator) continue;
+        // Jurisdiction compatibility: both must match (or both omit jurisdiction on the same entity)
+        const jurA = a.value.jurisdiction ? normalizeNameKey(a.value.jurisdiction) : '';
+        const jurB = b.value.jurisdiction ? normalizeNameKey(b.value.jurisdiction) : '';
+        if (jurA !== jurB) continue;
+        // Applicable temporal overlap required before declaring an exclusive office conflict
+        if (!hasVerifiedTemporalOverlap(a.temporal_ref, b.temporal_ref)) continue;
+
+        const nameA = a.value.value;
+        const nameB = b.value.value;
+        if (normalizeNameKey(nameA) === normalizeNameKey(nameB)) continue;
+        // Resolve explicit documented aliases (production-authoritative only) without fuzzy matching
+        const holderA = resolveHolderKey(nameA, a.temporal_ref);
+        const holderB = resolveHolderKey(nameB, b.temporal_ref);
+        if (holderA.ambiguous || holderB.ambiguous) continue;
+        if (holderA.key === holderB.key) continue;
+
+        const pairNames = [normalizeNameKey(nameA), normalizeNameKey(nameB)].sort(codeUnitCompare);
+        const periodLabel = a.temporal_ref === b.temporal_ref ? a.temporal_ref : `${a.temporal_ref} ∩ ${b.temporal_ref}`;
+        const key = `exclusive-office-conflict:${a.entity_id}:${a.scope}:${jurA}:${periodLabel}:${pairNames[0]}:${pairNames[1]}`;
+        if (emittedKeys.has(key)) continue;
+        emittedKeys.add(key);
+
+        findings.push({
+          key,
+          category: 'RELATIONSHIP_INCONSISTENCY',
+          classification: 'VERIFIED_CONTRADICTION',
+          severity: 'HIGH',
+          title: `Conflicting exclusive officeholders for ${a.entity_label} (${a.scope}, ${periodLabel}): ${nameA} vs ${nameB}`,
+          affected_entities: resolveAffected([a.entity_id], entities, stats),
+          passages: [continuityPassage(a), continuityPassage(b)],
+          conflict_hypothesis: `An explicitly exclusive single-holder office (${a.scope}${jurA ? `, jurisdiction ${jurA}` : ''}) for ${a.entity_label} during overlapping period ${periodLabel} is simultaneously assigned to distinct holders ${nameA} and ${nameB}.`,
+          storytelling_context: 'Different people may hold an office across non-overlapping periods, documented aliases of the same person are compatible, and compatible roles may coexist, but an explicitly exclusive office cannot have conflicting holders in the same jurisdiction and overlapping period.',
+          review_guidance: `Verify tenure periods, documented aliases, or reconcile the conflicting officeholder statements across ${a.path} and ${b.path}.`,
+          is_defect: true,
+          evidence_mode: 'CROSS_CLAIM',
+        });
+      }
+    }
   }
 
   return findings;

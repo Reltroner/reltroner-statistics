@@ -59,6 +59,7 @@ import { extractChronologyFacts, runChronologicalIntegrityChecks } from './chron
 import {
   areAuthoritySemanticsDistinct,
   buildEntityIdentityRegistry,
+  checkTechCapabilityCompatibility,
   normalizeNameKey,
   resolveEntityIdentity,
   type CategoricalFactValue,
@@ -330,7 +331,11 @@ function resolvedCurrency(f: ComparableFact): string | null {
  * silently overriding canon. Where required context is omitted on either side, returns
  * `INSUFFICIENT_EVIDENCE` rather than producing a falsely verified comparison.
  */
-export function compareComparableFacts(a: ComparableFact, b: ComparableFact): FactComparisonResult {
+export function compareComparableFacts(
+  a: ComparableFact,
+  b: ComparableFact,
+  opts?: { registry?: EntityIdentityRegistry },
+): FactComparisonResult {
   if (a.entity_id !== b.entity_id || a.predicate !== b.predicate) {
     return { outcome: 'NOT_COMPARABLE', reason: 'Facts refer to different canonical entities or predicates.', a, b };
   }
@@ -541,17 +546,48 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
         a, b,
       };
     }
-    if (ca.exemption_target || cb.exemption_target) {
-      return {
-        outcome: 'COMPATIBLE_AGREEMENT',
-        reason: 'An explicit source-documented legal exemption applies; exempt case does not contradict the general rule.',
-        a, b,
-      };
-    }
-    if (ca.jurisdiction && cb.jurisdiction && ca.jurisdiction !== cb.jurisdiction) {
+    // Check jurisdiction BEFORE exemption matching so cross-jurisdiction exemptions never apply!
+    const jurA = ca.jurisdiction ? normalizeNameKey(ca.jurisdiction) : '';
+    const jurB = cb.jurisdiction ? normalizeNameKey(cb.jurisdiction) : '';
+    if (jurA && jurB && jurA !== jurB) {
       return {
         outcome: 'INCOMPATIBLE_SCOPE',
         reason: `Incompatible jurisdictions (${ca.jurisdiction} vs ${cb.jurisdiction}); laws or institutional authorities limited to distinct jurisdictions do not contradict one another.`,
+        a, b,
+      };
+    }
+    if (
+      (jurA !== jurB)
+      && (a.predicate === 'law_applicability_rule' || a.predicate === 'institutional_leadership_office' || a.predicate === 'technology_capability_rule')
+    ) {
+      return {
+        outcome: 'INSUFFICIENT_EVIDENCE',
+        reason: `Jurisdiction specificity mismatch (${ca.jurisdiction ?? 'unspecified'} vs ${cb.jurisdiction ?? 'unspecified'}); cannot verify conflict without matching jurisdiction.`,
+        a, b,
+      };
+    }
+    // Legal exemption applies ONLY when its declared target matches this entity (same rule scope, jurisdiction, and period already matched above)
+    const exemptionApplies = (exVal: CategoricalFactValue, entityId: string): boolean => {
+      if (!exVal.exemption_target) return false;
+      if (exVal.exemption_target === entityId) return true;
+      if (opts?.registry) {
+        const resA = resolveEntityIdentity(opts.registry, exVal.exemption_target, { followAspectLink: true });
+        const resB = resolveEntityIdentity(opts.registry, entityId, { followAspectLink: true });
+        if (resA.status === 'RESOLVED' && resB.status === 'RESOLVED' && resA.canonical_id === resB.canonical_id) return true;
+      }
+      return false;
+    };
+    if (exemptionApplies(ca, b.entity_id) || exemptionApplies(cb, a.entity_id)) {
+      return {
+        outcome: 'COMPATIBLE_AGREEMENT',
+        reason: 'An explicit source-documented legal exemption applies to this entity, rule, jurisdiction, and period; exempt case does not contradict the general rule.',
+        a, b,
+      };
+    }
+    if (ca.exemption_target || cb.exemption_target) {
+      return {
+        outcome: 'INCOMPATIBLE_SCOPE',
+        reason: 'Legal exemption targets a different entity and does not apply to this claim.',
         a, b,
       };
     }
@@ -580,16 +616,30 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
       };
     }
 
-    // Roles & offices: require explicit exclusivity before declaring same-period distinct holders a contradiction
+    // Roles & offices: resolve explicitly documented aliases (production-authoritative only) BEFORE treating
+    // differently written officeholder names as distinct people; require explicit exclusivity for conflict.
     if (a.predicate === 'character_role_or_title' || a.predicate === 'institutional_leadership_office') {
-      if (normA === normB && isPos(polA) === isPos(polB)) {
+      let sameHolder = normA === normB;
+      let holderAmbiguous = false;
+      if (!sameHolder && opts?.registry && a.predicate === 'institutional_leadership_office') {
+        const rA = resolveEntityIdentity(opts.registry, ca.value, { temporalRef: a.temporal_ref, followAspectLink: true });
+        const rB = resolveEntityIdentity(opts.registry, cb.value, { temporalRef: b.temporal_ref, followAspectLink: true });
+        if (rA.status === 'RESOLVED' && rB.status === 'RESOLVED' && rA.canonical_id === rB.canonical_id) {
+          sameHolder = true;
+        } else if (rA.status === 'AMBIGUOUS' || rB.status === 'AMBIGUOUS') {
+          holderAmbiguous = true;
+        }
+      }
+      if (sameHolder && isPos(polA) === isPos(polB)) {
         return {
           outcome: 'COMPATIBLE_AGREEMENT',
-          reason: `Both sources record compatible role/office value "${ca.value}".`,
+          reason: normA === normB
+            ? `Both sources record compatible role/office value "${ca.value}".`
+            : `Both sources refer to the same canonical officeholder ("${ca.value}" and "${cb.value}") via explicit documented alias.`,
           a, b, normalized_a: ca.value, normalized_b: cb.value, tolerance_basis: 'EXACT_OR_FLOAT_EPSILON',
         };
       }
-      if (normA === normB && ((isPos(polA) && isNeg(polB)) || (isNeg(polA) && isPos(polB)))) {
+      if (sameHolder && ((isPos(polA) && isNeg(polB)) || (isNeg(polA) && isPos(polB)))) {
         return {
           outcome: isAuthoritativeProductionCanon(a) && isAuthoritativeProductionCanon(b) ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY',
           reason: `Authoritative sources directly contradict polarity for role/office "${ca.value}" (${polA} vs ${polB}).`,
@@ -597,6 +647,13 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
         };
       }
       if (ca.exclusivity === 'EXCLUSIVE_SINGLE_HOLDER' || cb.exclusivity === 'EXCLUSIVE_SINGLE_HOLDER') {
+        if (holderAmbiguous) {
+          return {
+            outcome: 'INSUFFICIENT_EVIDENCE',
+            reason: `At least one officeholder name ("${ca.value}" vs "${cb.value}") is identity-ambiguous; cannot verify exclusive office conflict without disambiguation.`,
+            a, b, normalized_a: ca.value, normalized_b: cb.value,
+          };
+        }
         return {
           outcome: isAuthoritativeProductionCanon(a) && isAuthoritativeProductionCanon(b) ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY',
           reason: `Explicitly exclusive office (${a.scope}, period ${a.temporal_ref}) has conflicting holders: "${ca.value}" vs "${cb.value}".`,
@@ -610,12 +667,20 @@ export function compareComparableFacts(a: ComparableFact, b: ComparableFact): Fa
       };
     }
 
-    // Technology capability restriction vs documented usage
+    // Technology capability restriction vs documented usage (only when version, applicability, and operating context are compatible)
     if (a.predicate === 'technology_capability_rule') {
       const capVsUse =
         (ca.semantic_kind === 'TECHNOLOGY_CAPABILITY' && isNeg(polA) && cb.semantic_kind === 'TECHNOLOGY_USAGE' && isPos(polB))
         || (cb.semantic_kind === 'TECHNOLOGY_CAPABILITY' && isNeg(polB) && ca.semantic_kind === 'TECHNOLOGY_USAGE' && isPos(polA));
       if (capVsUse) {
+        const compat = checkTechCapabilityCompatibility(ca, cb, a.entity_id);
+        if (!compat.compatible) {
+          return {
+            outcome: compat.outcome,
+            reason: compat.reason,
+            a, b, normalized_a: `${polA}:${ca.value}`, normalized_b: `${polB}:${cb.value}`,
+          };
+        }
         return {
           outcome: isAuthoritativeProductionCanon(a) && isAuthoritativeProductionCanon(b) ? 'VERIFIED_CONTRADICTION' : 'POTENTIAL_INCONSISTENCY',
           reason: `Documented technology usage conflicts with authoritative capability restriction (${ca.value} vs ${cb.value}).`,
@@ -3055,7 +3120,7 @@ export async function runFactConsistencyAudit(input: {
     const group = grouped.get(gk)!.sort((x, y) => codeUnitCompare(`${x.path}|${x.locator}`, `${y.path}|${y.locator}`));
     for (let i = 0; i < group.length; i++) {
       for (let j = i + 1; j < group.length; j++) {
-        const res = compareComparableFacts(group[i]!, group[j]!);
+        const res = compareComparableFacts(group[i]!, group[j]!, { registry: identityRegistry });
         comparisons.push(res);
         if (res.outcome === 'COMPATIBLE_AGREEMENT') {
           agreements++;
@@ -3165,7 +3230,10 @@ export async function runFactConsistencyAudit(input: {
     explicitAliases += rec.explicit_aliases.length;
     historicalNames += rec.historical_names.length;
     if (rec.has_undisclosed_identity_or_lineage) undisclosedLineages++;
-    const probe = resolveEntityIdentity(identityRegistry, rec.display_name);
+    const probe = resolveEntityIdentity(identityRegistry, rec.display_name, {
+      includeProposed: rec.authority === 'REMODELING_PROPOSED' || rec.authority === 'PROVISIONAL_OR_HYPOTHETICAL',
+      includeArchived: rec.authority === 'ARCHIVED_SUPERSEDED',
+    });
     if (probe.status === 'RESOLVED') resolvedIdentities++;
     else if (probe.status === 'AMBIGUOUS') ambiguousIdentities++;
     else unresolvedIdentities++;
