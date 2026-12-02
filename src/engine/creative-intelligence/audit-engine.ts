@@ -31,8 +31,9 @@ import type { SourceSnapshot } from '../comparator.ts';
 import { codeUnitCompare } from '../canonical.ts';
 import { findPassage } from '../evidence.ts';
 import { sha256Hex } from '../git-objects.ts';
-import { runFactConsistencyAudit } from './fact-consistency.ts';
+import { runFactConsistencyAudit, type FactConsistencyAuditOutput } from './fact-consistency.ts';
 import { areLinkedAspectDossiers } from './continuity-contracts.ts';
+import { computeEvidenceRevision, computeStableIssueId, deriveFindingRuleId } from './lifecycle.ts';
 
 function findingId(category: NarrativeAuditCategory, classification: NarrativeFindingClassification, key: string): string {
   return `NAF-${sha256Hex(`${category}|${classification}|${key}`).slice(0, 12).toUpperCase()}`;
@@ -97,18 +98,42 @@ export interface NarrativeAuditInput {
 }
 
 export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<NarrativeAuditFinding[]> {
+  return (await runNarrativeAuditWithCoverage(input)).findings;
+}
+
+export async function runNarrativeAuditWithCoverage(input: NarrativeAuditInput): Promise<{
+  findings: NarrativeAuditFinding[];
+  factAudit: FactConsistencyAuditOutput;
+  rulesExecuted: string[];
+}> {
   const { audit, stats, qaProduction, qaRemodeling, entities, production, remodeling, synthetic } = input;
   const findings = new Map<string, NarrativeAuditFinding>();
+  const rulesExecuted = new Set<string>([
+    'audit:chronology-calendar-invariants',
+    'audit:qa-invariants',
+    'audit:duplicate-entity-definition',
+    'audit:unreliable-narrator-guard',
+    'audit:intentional-ambiguity-guard',
+    'audit:institutional-and-tech-boundaries',
+    'audit:declared-unknowns-guard',
+    'audit:draft-production-divergence',
+  ]);
 
   const push = (f: Omit<NarrativeAuditFinding, 'id'> & { key: string }) => {
     const id = findingId(f.category, f.classification, f.key);
-    const { key: _k, ...rest } = f;
+    const { key, ...rest } = f;
+    const rule_id = rest.rule_id ?? deriveFindingRuleId(key, rest);
+    rulesExecuted.add(rule_id);
     if (!findings.has(id)) {
-      findings.set(id, {
+      const candidate: NarrativeAuditFinding = {
         id,
         ...rest,
+        rule_id,
         ...(synthetic ? { synthetic: true } : {}),
-      });
+      };
+      candidate.issue_id = rest.issue_id ?? computeStableIssueId(candidate, key);
+      candidate.evidence_revision = rest.evidence_revision ?? computeEvidenceRevision(candidate);
+      findings.set(id, candidate);
     }
   };
 
@@ -659,6 +684,10 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
     });
   }
 
-  return [...findings.values()].sort((a, b) => codeUnitCompare(a.id, b.id));
+  return {
+    findings: [...findings.values()].sort((a, b) => codeUnitCompare(a.id, b.id)),
+    factAudit,
+    rulesExecuted: [...rulesExecuted].sort(codeUnitCompare),
+  };
 }
 

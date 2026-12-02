@@ -18,7 +18,39 @@ import { canonicalJson } from '../canonical.ts';
 import { readJsonBlob, verifyJsonCitation, verifyPassage, type JsonCitationMode } from '../evidence.ts';
 import { sha256Hex } from '../git-objects.ts';
 import { extractNarrativeKnowledge } from './extractor.ts';
-import { classifyPreFoundationEventRole, runNarrativeAudit } from './audit-engine.ts';
+import { classifyPreFoundationEventRole, runNarrativeAudit, runNarrativeAuditWithCoverage } from './audit-engine.ts';
+import {
+  buildPublishedFactAuditCoverage,
+  checkLifecycleBaselineStaleness,
+  computeEvidenceRevision,
+  computeFindingLifecycle,
+  computeStableIssueId,
+  deriveFindingRuleId,
+  type ComputeFindingLifecycleInput,
+  type LifecycleSnapshotInput,
+} from './lifecycle.ts';
+import {
+  CLAIM_SLOT_STATUSES,
+  FINDING_LIFECYCLE_STATES,
+  LIFECYCLE_COVERAGE_STATUSES,
+  LIFECYCLE_SCHEMA,
+  LIFECYCLE_TRANSITION_BASES,
+  REOPENING_STATUSES,
+  type ClaimSlotStatus,
+  type EvaluatedClaimSlot,
+  type FindingLifecycleArtifact,
+  type FindingLifecycleState,
+  type FindingLifecycleTransition,
+  type LifecycleBaselineStalenessResult,
+  type LifecycleCoverageStatus,
+  type LifecycleTransitionBasis,
+  type LifecycleTrendSummary,
+  type PublishedExtractionFailure,
+  type PublishedFactAuditCoverage,
+  type ReopeningStatus,
+  type SnapshotLifecycleIdentity,
+  type VerifiedResolutionHistoryEntry,
+} from '../../domain/lifecycle.ts';
 import {
   EXPLICITLY_UNSUPPORTED_FORMATS,
   PHASE_D2_FACT_FAMILIES,
@@ -124,22 +156,38 @@ import { getAiAdapterStatus, generateDeterministicIdeation } from './ai-adapter.
  *        historical names, multi-aspect dossiers, homonym ambiguity preservation, Section 10 authority & relationship
  *        semantic boundaries, law jurisdiction/exemption checks, technology capability-vs-usage checks, exclusive
  *        officeholder tenure checks, non-transitive dependency-path inference guard, and relationship attribution).
+ * 2.5.0: Phase D.5 finding lifecycle & bounded trend tracking (stable issue_id & evidence_revision contracts,
+ *        persisted schema-validated coverage telemetry on CreativeArtifact, verified resolution vs coverage-loss
+ *        distinction, document relocation continuity, and explicit manifest-verified baseline comparison).
  */
-export const CREATIVE_RULES_VERSION = '2.4.0';
+export const CREATIVE_RULES_VERSION = '2.5.0';
 
 export {
   AUTHORITY_SEMANTIC_KINDS,
+  CLAIM_SLOT_STATUSES,
   DISTINCT_SEMANTIC_PAIRS,
   EXPLICITLY_UNSUPPORTED_CONTINUITY_FORMATS,
   EXPLICITLY_UNSUPPORTED_FORMATS,
   EXPLICITLY_UNSUPPORTED_TEMPORAL_FORMATS,
+  FINDING_LIFECYCLE_STATES,
+  LIFECYCLE_COVERAGE_STATUSES,
+  LIFECYCLE_SCHEMA,
+  LIFECYCLE_TRANSITION_BASES,
   PHASE_D2_FACT_FAMILIES,
   PHASE_D3_FACT_FAMILIES,
   PHASE_D3_TEMPORAL_FAMILIES,
   PHASE_D4_CONTINUITY_FAMILIES,
   PHASE_D4_FACT_FAMILIES,
+  REOPENING_STATUSES,
   extractNarrativeKnowledge,
   runNarrativeAudit,
+  runNarrativeAuditWithCoverage,
+  buildPublishedFactAuditCoverage,
+  checkLifecycleBaselineStaleness,
+  computeEvidenceRevision,
+  computeFindingLifecycle,
+  computeStableIssueId,
+  deriveFindingRuleId,
   classifyPreFoundationEventRole,
   compareComparableFacts,
   extractNccmFacts,
@@ -192,7 +240,9 @@ export type {
   CategoricalExclusivity,
   CategoricalFactValue,
   CategoricalPolarity,
+  ClaimSlotStatus,
   ComparableFact,
+  ComputeFindingLifecycleInput,
   ContinuityFactPredicate,
   DerivedPathStep,
   DerivedRelationClaimKind,
@@ -202,18 +252,31 @@ export type {
   EntityResolutionResult,
   EntityResolutionStatus,
   EpistemicRelationCategory,
+  EvaluatedClaimSlot,
   ExplicitAliasEvidence,
   FactComparisonOutcome,
   FactComparisonResult,
   FactConsistencyAuditOutput,
   FactExtractionCoverage,
   FactPredicate,
+  FindingLifecycleArtifact,
+  FindingLifecycleState,
+  FindingLifecycleTransition,
   HistoricalNameEvidence,
   IdentityEvidenceAuthority,
   IdentityFactInput,
+  LifecycleBaselineStalenessResult,
+  LifecycleCoverageStatus,
+  LifecycleSnapshotInput,
+  LifecycleTransitionBasis,
+  LifecycleTrendSummary,
   NormalizedTemporalValue,
   PathEdgeSemantic,
+  PublishedExtractionFailure,
+  PublishedFactAuditCoverage,
   RelationshipAttributionContext,
+  ReopeningStatus,
+  SnapshotLifecycleIdentity,
   StrictTemporalEdge,
   TechCompatibilityResult,
   TemporalCalendar,
@@ -225,6 +288,7 @@ export type {
   TemporalPrecision,
   ToleranceBasis,
   TransitiveInferenceAssessment,
+  VerifiedResolutionHistoryEntry,
 };
 
 export interface EvidenceViolation {
@@ -551,7 +615,17 @@ export async function buildCreativeIntelligenceArtifact(input: {
   const generated_at = input.generatedAt ?? production.identity.committed_at ?? '1970-01-01T00:00:00Z';
 
   const { entities, relationships } = await extractNarrativeKnowledge({ audit, stats, production, remodeling });
-  const audit_findings = await runNarrativeAudit({ production, remodeling, audit, stats, qaProduction, qaRemodeling, entities, relationships });
+  const { findings: audit_findings, factAudit, rulesExecuted } = await runNarrativeAuditWithCoverage({
+    production,
+    remodeling,
+    audit,
+    stats,
+    qaProduction,
+    qaRemodeling,
+    entities,
+    relationships,
+  });
+  const coverage = buildPublishedFactAuditCoverage(factAudit, rulesExecuted);
   const opportunities = await discoverCreativeOpportunities({ production, remodeling, stats, entities, relationships });
   const refactoring_plans = await buildRefactoringPlans({ graph, entities, audit, stats, production, remodeling });
   const scenarios = await buildRemodelingScenarios({ audit, stats, qaProduction, qaRemodeling, graph, entities, relationships, production, remodeling });
@@ -590,6 +664,7 @@ export async function buildCreativeIntelligenceArtifact(input: {
     sources: { production_commit_sha: production.identity.commit_sha, remodeling_commit_sha: remodeling.identity.commit_sha },
     ai_adapter,
     summary,
+    coverage,
     entities,
     relationships,
     audit_findings,

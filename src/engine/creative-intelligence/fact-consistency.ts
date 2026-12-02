@@ -187,6 +187,7 @@ export interface FactExtractionCoverage {
   total_corpus_documents: number;
   eligible_documents: number;
   inspected_documents: number;
+  inspected_document_paths: string[];
   temporal_eligible_documents: number;
   temporal_inspected_documents: number;
   continuity_eligible_documents: number;
@@ -3261,6 +3262,7 @@ export async function runFactConsistencyAudit(input: {
       total_corpus_documents: totalCorpusDocuments,
       eligible_documents: eligibleDocs.size,
       inspected_documents: inspectedDocs.size,
+      inspected_document_paths: [...inspectedDocs].sort(codeUnitCompare),
       temporal_eligible_documents: temporalEligibleDocs.size,
       temporal_inspected_documents: temporalInspectedDocs.size,
       continuity_eligible_documents: continuityEligibleDocs.size,

@@ -23,6 +23,14 @@ import {
   RELATIONSHIP_VERIFICATIONS,
 } from '../domain/creative.ts';
 import {
+  CLAIM_SLOT_STATUSES,
+  FINDING_LIFECYCLE_STATES,
+  LIFECYCLE_COVERAGE_STATUSES,
+  LIFECYCLE_SCHEMA,
+  LIFECYCLE_TRANSITION_BASES,
+  REOPENING_STATUSES,
+} from '../domain/lifecycle.ts';
+import {
   CONSEQUENCE_DIMENSIONS,
   DECISION_CANON_STATUSES,
   DECISION_NODE_TYPES,
@@ -454,6 +462,9 @@ export const NarrativeRelationshipSchema = z.object({
 
 export const NarrativeAuditFindingSchema = z.object({
   id: z.string().regex(/^NAF-[0-9A-F]{12}$/),
+  issue_id: z.string().regex(/^ISS-[0-9A-F]{12}$/).optional(),
+  evidence_revision: z.string().regex(/^EVR-[0-9A-F]{12}$/).optional(),
+  rule_id: z.string().min(1).optional(),
   category: z.enum(NARRATIVE_AUDIT_CATEGORIES),
   classification: z.enum(NARRATIVE_FINDING_CLASSIFICATIONS),
   severity: z.enum(['HIGH', 'MEDIUM', 'LOW', 'INFORMATIONAL']),
@@ -670,6 +681,57 @@ export const CreativeProposalSchema = z.object({
   'RATIFIED_EXTERNALLY requires verified ratification_evidence and CANON_OBSERVED status; unratified proposals must remain PROPOSED or SCENARIO',
 );
 
+export const PublishedFactAuditCoverageSchema = z.object({
+  rules_executed: z.array(z.string()),
+  supported_fact_families: z.array(z.string()),
+  populated_fact_families: z.array(z.string()),
+  populated_assigned_fact_families: z.array(z.string()),
+  total_corpus_documents: z.number().int().nonnegative(),
+  eligible_documents: z.number().int().nonnegative(),
+  inspected_documents: z.number().int().nonnegative(),
+  inspected_document_paths: z.array(z.string()),
+  claims_inspected: z.number().int().nonnegative(),
+  facts_extracted: z.number().int().nonnegative(),
+  extracted_production_facts: z.number().int().nonnegative(),
+  extracted_remodeling_facts: z.number().int().nonnegative(),
+  extracted_assigned_facts: z.number().int().nonnegative(),
+  extracted_unknown_facts: z.number().int().nonnegative(),
+  facts_by_predicate: counts,
+  pairs_compared: z.number().int().nonnegative(),
+  comparisons_by_outcome: z.object({
+    compatible_agreement: z.number().int().nonnegative(),
+    exact_agreement: z.number().int().nonnegative(),
+    rounded_agreement: z.number().int().nonnegative(),
+    verified_contradiction: z.number().int().nonnegative(),
+    potential_inconsistency: z.number().int().nonnegative(),
+    remodeling_proposal: z.number().int().nonnegative(),
+    incompatible_scope_or_unit: z.number().int().nonnegative(),
+    historical_variation: z.number().int().nonnegative(),
+    scenario_or_estimate: z.number().int().nonnegative(),
+    insufficient_evidence: z.number().int().nonnegative(),
+  }),
+  missing_source_documents: z.array(z.string()),
+  extraction_failures: z.array(z.object({
+    entity_id: z.string(),
+    entity_label: z.string(),
+    predicate: z.string(),
+    path: z.string(),
+    line: z.number().int().positive().nullable(),
+    locator: z.string(),
+    quote: z.string(),
+    reason: z.string(),
+  })),
+  unsupported_formats: z.array(z.string()),
+  evaluated_claim_slots: z.array(z.object({
+    entity_id: z.string(),
+    predicate: z.string(),
+    scope: z.string(),
+    temporal_ref: z.string(),
+    paths: z.array(z.string()),
+    status: z.enum(CLAIM_SLOT_STATUSES),
+  })),
+});
+
 export const CreativeArtifactSchema = z.object({
   schema_version: z.literal('reltroner-statistics-creative.v1'),
   rules_version: z.string(),
@@ -699,6 +761,7 @@ export const CreativeArtifactSchema = z.object({
     citations_verified: z.number().int().nonnegative(),
     references_verified: z.number().int().nonnegative(),
   }),
+  coverage: PublishedFactAuditCoverageSchema.optional(),
   entities: z.array(NarrativeEntitySchema),
   relationships: z.array(NarrativeRelationshipSchema),
   audit_findings: z.array(NarrativeAuditFindingSchema),
@@ -788,6 +851,125 @@ export const CompositionSchema = z.object({
   .refine((c) => c.spatial.coverage.countries === c.spatial.countries.length, 'spatial coverage matches records')
   .refine((c) => c.sources.remodeling !== null || c.spatial.countries.every((x) => (x.source_side ?? 'remodeling') !== 'remodeling'), 'remodeling spatial records require a remodeling source');
 
+// ------------------------------------------------------------------ Phase D.5 Finding Lifecycle & Trend Tracking
+const issueId = z.string().regex(/^ISS-[0-9A-F]{12}$/);
+const evidenceRev = z.string().regex(/^EVR-[0-9A-F]{12}$/);
+const findingIdRef = z.string().regex(/^NAF-[0-9A-F]{12}$/);
+
+export const SnapshotLifecycleIdentitySchema = z.object({
+  statistics_commit: sha.nullable(),
+  production_sha: sha,
+  remodeling_sha: sha,
+  creative_rules_version: z.string().min(1),
+  p0r_rules_version: z.string().min(1),
+  creative_semantic_digest: sha256,
+  audit_semantic_digest: sha256,
+  manifest_sha256: sha256.nullable(),
+});
+
+export const FindingLifecycleTransitionSchema = z.object({
+  previous_issue_id: issueId.nullable(),
+  current_issue_id: issueId.nullable(),
+  previous_finding_id: findingIdRef.nullable(),
+  current_finding_id: findingIdRef.nullable(),
+  state: z.enum(FINDING_LIFECYCLE_STATES),
+  previous_classification: z.enum(NARRATIVE_FINDING_CLASSIFICATIONS).nullable(),
+  current_classification: z.enum(NARRATIVE_FINDING_CLASSIFICATIONS).nullable(),
+  previous_evidence_revision: evidenceRev.nullable(),
+  current_evidence_revision: evidenceRev.nullable(),
+  previous_sources: z.object({ production_sha: sha, remodeling_sha: sha }).nullable(),
+  current_sources: z.object({ production_sha: sha, remodeling_sha: sha }),
+  previous_rules_version: z.string().min(1).nullable(),
+  current_rules_version: z.string().min(1),
+  rule_id: z.string().min(1).nullable(),
+  category: z.enum(NARRATIVE_AUDIT_CATEGORIES),
+  title: z.string(),
+  affected_entities: z.array(z.string()),
+  transition_basis: z.enum(LIFECYCLE_TRANSITION_BASES),
+  coverage_status: z.enum(LIFECYCLE_COVERAGE_STATUSES),
+  reopening_status: z.enum(REOPENING_STATUSES),
+  lineage_relocated_from: z.string().nullable().optional(),
+  supporting_evidence: z.array(z.string()),
+  explanation: z.string(),
+}).refine(
+  (t) => t.previous_issue_id !== null || t.current_issue_id !== null,
+  'a lifecycle transition must reference at least one previous or current issue_id',
+);
+
+export const VerifiedResolutionHistoryEntrySchema = z.object({
+  issue_id: issueId,
+  resolved_in_production_sha: sha,
+  resolved_in_remodeling_sha: sha,
+  resolved_in_rules_version: z.string().min(1),
+  resolved_in_creative_digest: sha256,
+  resolved_evidence_revision: evidenceRev.nullable(),
+  transition_basis: z.literal('SOURCE_CORRECTION_VERIFIED'),
+});
+
+export const FindingLifecycleArtifactSchema = z.object({
+  schema_version: z.literal(LIFECYCLE_SCHEMA),
+  rules_version: z.string().min(1),
+  generated_at: z.string(),
+  baseline_status: z.enum(['BASELINE_VERIFIED', 'BASELINE_UNAVAILABLE']),
+  baseline_unavailable_reason: z.string().nullable(),
+  current_snapshot: SnapshotLifecycleIdentitySchema,
+  baseline_snapshot: SnapshotLifecycleIdentitySchema.nullable(),
+  change_attribution: z.object({
+    production_source_changed: z.boolean(),
+    remodeling_source_changed: z.boolean(),
+    creative_rules_changed: z.boolean(),
+    p0r_rules_changed: z.boolean(),
+    snapshot_unchanged: z.boolean(),
+  }),
+  reopening_history_status: z.enum(['VERIFIED_HISTORY_AVAILABLE', 'HISTORY_UNAVAILABLE']),
+  summary: z.object({
+    total_current_findings: z.number().int().nonnegative(),
+    new_findings: z.number().int().nonnegative(),
+    persistent_findings: z.number().int().nonnegative(),
+    changed_findings: z.number().int().nonnegative(),
+    verified_resolutions: z.number().int().nonnegative(),
+    coverage_loss_events: z.number().int().nonnegative(),
+    reclassified_findings: z.number().int().nonnegative(),
+    rule_driven_reclassifications: z.number().int().nonnegative(),
+    reopened_issues: z.number().int().nonnegative(),
+    baseline_unavailable_findings: z.number().int().nonnegative(),
+    p0r_drift_findings_current: z.number().int().nonnegative(),
+    p0r_drift_findings_baseline: z.number().int().nonnegative().nullable(),
+    p0r_drift_delta: z.number().int().nullable(),
+    verified_semantic_contradictions_current: z.number().int().nonnegative(),
+    verified_semantic_contradictions_baseline: z.number().int().nonnegative().nullable(),
+    verified_semantic_contradictions_delta: z.number().int().nullable(),
+    coverage_delta: z.object({
+      inspected_documents_delta: z.number().int().nullable(),
+      populated_fact_families_delta: z.number().int().nullable(),
+      facts_extracted_delta: z.number().int().nullable(),
+      pairs_compared_delta: z.number().int().nullable(),
+      extraction_failures_delta: z.number().int().nullable(),
+    }),
+  }),
+  transitions: z.array(FindingLifecycleTransitionSchema),
+  verified_resolution_history: z.array(VerifiedResolutionHistoryEntrySchema),
+  retention_policy: z.object({
+    mechanism: z.string(),
+    local_retention: z.string(),
+    ci_artifact_retention_days: z.number().int().nonnegative(),
+    release_artifact_retention_days: z.number().int().nonnegative(),
+    git_commit_state_storage: z.literal(false),
+    limitations: z.array(z.string()),
+  }),
+  interpretation_notes: z.array(z.string()),
+  semantic_digest: sha256,
+}).refine(
+  (lc) => (lc.baseline_status === 'BASELINE_VERIFIED') === (lc.baseline_snapshot !== null),
+  'baseline_snapshot must be present exactly when baseline_status is BASELINE_VERIFIED',
+).refine(
+  (lc) =>
+    lc.summary.new_findings + lc.summary.persistent_findings + lc.summary.changed_findings + lc.summary.reclassified_findings + lc.summary.reopened_issues + lc.summary.baseline_unavailable_findings === lc.summary.total_current_findings
+    && lc.summary.verified_resolutions === lc.transitions.filter((t) => t.state === 'RESOLVED_VERIFIED').length
+    && lc.summary.coverage_loss_events === lc.transitions.filter((t) => t.state === 'COVERAGE_LOST').length,
+  'lifecycle summary counts must match transition states',
+);
+
 export const JSON_SCHEMA_EXPORTS = Object.freeze({
   'audit.schema.json': AuditSchema,
   'observations.schema.json': StatisticsDatasetSchema,
@@ -796,6 +978,7 @@ export const JSON_SCHEMA_EXPORTS = Object.freeze({
   'analytics.schema.json': AnalyticsSchema,
   'manifest.schema.json': ArtifactManifestSchema,
   'creative.schema.json': CreativeArtifactSchema,
+  'lifecycle.schema.json': FindingLifecycleArtifactSchema,
   'decisions.schema.json': DecisionArtifactSchema,
   'composition.schema.json': CompositionSchema,
   'page-context.schema.json': PageContextSchema,

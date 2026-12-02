@@ -13,6 +13,7 @@
  */
 
 import type { EpistemicStatus } from './status.ts';
+import type { PublishedFactAuditCoverage } from './lifecycle.ts';
 import { DEPENDENCY_STATUSES, NARRATIVE_IMPACT_TYPES, traverseImpact, type EdgeType, type GraphSide, type KnowledgeGraph } from './graph.ts';
 import { SHA_RE } from './source.ts';
 
@@ -177,6 +178,12 @@ export interface NarrativePassageRef {
 
 export interface NarrativeAuditFinding {
   id: string;
+  /** Phase D.5 stable issue lineage identifier (`ISS-<12-HEX>`), independent of classification, values, line numbers, blob SHAs, and display titles. */
+  issue_id?: string;
+  /** Phase D.5 deterministic evidence revision (`EVR-<12-HEX>`) reflecting current claim values/quotes and classification without line-number or blob-SHA churn. */
+  evidence_revision?: string;
+  /** Phase D.5 canonical rule identifier or rule family responsible for producing this finding. */
+  rule_id?: string;
   category: NarrativeAuditCategory;
   classification: NarrativeFindingClassification;
   severity: 'HIGH' | 'MEDIUM' | 'LOW' | 'INFORMATIONAL';
@@ -485,6 +492,8 @@ export interface CreativeArtifact {
   refactoring_plans: StoryRefactoringPlan[];
   scenarios: RemodelingScenario[];
   seed_proposals: CreativeProposal[];
+  /** Phase D.5 persisted fact-audit coverage telemetry (additive optional extension preserving historical CreativeArtifact compatibility). */
+  coverage?: PublishedFactAuditCoverage;
   semantic_digest: string;
 }
 

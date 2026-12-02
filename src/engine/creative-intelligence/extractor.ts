@@ -344,7 +344,7 @@ export async function extractNarrativeKnowledge(input: {
     if (!cite) continue;
 
     const existingNationId = `nar:nation:${slug(stem)}`;
-    if (folderKind === 'nation' && entities.has(existingNationId)) {
+    if (folderKind === 'nation' && entities.has(existingNationId) && file.classification !== 'DRAFT_ONLY') {
       entities.set(existingNationId, {
         ...entities.get(existingNationId)!, summary: doc.description ?? cite.text, source_path: doc.path, commit_sha: doc.commit_sha, blob_sha: doc.blob_sha,
         evidence_locator: `${doc.path}#L${cite.line}`, evidence_line: cite.line, evidence_quote: cite.text, editorial_updated_at: doc.updated_at,
