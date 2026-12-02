@@ -34,6 +34,15 @@ import {
   RULE_EXECUTION_STATUSES,
 } from '../domain/lifecycle.ts';
 import {
+  DIAGNOSTIC_FAILURE_CATEGORIES,
+  DIAGNOSTIC_FAILURE_STAGES,
+  DIAGNOSTIC_SCHEMA,
+} from '../domain/diagnostics.ts';
+import {
+  REMEDIATION_ELIGIBILITY_STATUSES,
+  REMEDIATION_SCHEMA,
+} from '../domain/remediation.ts';
+import {
   CONSEQUENCE_DIMENSIONS,
   DECISION_CANON_STATUSES,
   DECISION_NODE_TYPES,
@@ -1028,6 +1037,177 @@ export const FindingLifecycleArtifactSchema = z.object({
   'lifecycle summary counts must match transition states',
 );
 
+// ------------------------------------------------------------------ Phase D.6 Diagnostic Resilience & Remediation Evidence
+export const DiagnosticVerifiedOperandSchema = z.object({
+  label: z.string().min(1),
+  value: z.string(),
+  locator: z.string().nullable(),
+});
+
+export const DiagnosticReportArtifactSchema = z.object({
+  schema_version: z.literal(DIAGNOSTIC_SCHEMA),
+  status: z.literal('DEGRADED_RUN_BLOCKED'),
+  run_id: z.string().min(1),
+  generated_at: z.string(),
+  statistics_commit: sha.nullable(),
+  attempted_sources: z.object({
+    production_sha: sha.nullable(),
+    remodeling_sha: sha.nullable(),
+  }),
+  last_verified_sources: z.object({
+    production_sha: sha.nullable(),
+    remodeling_sha: sha.nullable(),
+    manifest_sha256: sha256.nullable(),
+    verified_at: z.string().nullable(),
+  }),
+  failure_stage: z.enum(DIAGNOSTIC_FAILURE_STAGES),
+  failure_code: z.string().min(1),
+  failure_category: z.enum(DIAGNOSTIC_FAILURE_CATEGORIES),
+  applicable_rule: z.string().nullable(),
+  evidence_locator: z.string().nullable(),
+  sanitized_explanation: z.string().min(1),
+  verified_operands: z.array(DiagnosticVerifiedOperandSchema),
+  publication_eligibility: z.literal('BLOCKED_FOR_PUBLICATION'),
+  last_known_good_preserved: z.object({
+    local_artifacts_intact: z.boolean(),
+    local_manifest_sha256: sha256.nullable(),
+    production_deployment_untouched: z.literal(true),
+    limitation_note: z.string().min(1),
+  }),
+  suggested_human_review_action: z.string().min(1),
+  semantic_digest: sha256,
+});
+
+const bundleId = z.string().regex(/^REM-[0-9A-F]{12}$/);
+
+export const RemediationSourceLocatorSchema = z.object({
+  side: z.enum(['production', 'remodeling']),
+  repository: z.string().min(1),
+  commit_sha: sha,
+  path: z.string().min(1),
+  blob_sha: sha,
+  line: z.number().int().positive().nullable(),
+  locator: z.string().min(1),
+  quote: z.string(),
+});
+
+export const RemediationClaimOperandSchema = z.object({
+  side: z.enum(['production', 'remodeling']),
+  path: z.string().min(1),
+  locator: z.string().min(1),
+  entity_id: z.string().nullable(),
+  predicate: z.string().nullable(),
+  scope: z.string().nullable(),
+  unit: z.string().nullable(),
+  temporal_ref: z.string().nullable(),
+  denominator: z.string().nullable(),
+  measurement_context: z.string().nullable(),
+  authority: z.string().nullable(),
+  excerpt: z.string(),
+});
+
+export const RemediationDependencyImpactSchema = z.object({
+  direct_evidence_paths: z.array(z.string()),
+  explicit_verified_dependencies: z.array(z.object({
+    edge_type: z.string().min(1),
+    source_id: z.string().min(1),
+    target_id: z.string().min(1),
+    status: z.enum(['VERIFIED', 'DECLARED']),
+    evidence: z.string(),
+  })),
+  derived_potential_impact_nodes: z.array(z.string()),
+  excluded_non_transitive_or_candidate_edges: z.number().int().nonnegative(),
+  unknown_downstream_dependencies: z.array(z.string()),
+  impact_scope_note: z.string().min(1),
+});
+
+export const RemediationEvidenceBundleSchema = z.object({
+  bundle_id: bundleId,
+  issue_id: issueId,
+  finding_id: findingIdRef,
+  evidence_revision: evidenceRev,
+  category: z.enum(NARRATIVE_AUDIT_CATEGORIES),
+  classification: z.enum(NARRATIVE_FINDING_CLASSIFICATIONS),
+  lifecycle_state: z.enum(FINDING_LIFECYCLE_STATES).nullable(),
+  title: z.string().min(1),
+  affected_entities: z.array(z.string()),
+  applicable_rule: z.string().min(1),
+  authority_classification: z.enum(['PRODUCTION_CANON', 'REMODELING_PROPOSAL', 'MIXED_OR_REVIEW']),
+  eligibility: z.enum(REMEDIATION_ELIGIBILITY_STATUSES),
+  deterministic_candidate: z.boolean(),
+  requires_creator_decision: z.boolean(),
+  eligibility_rationale: z.string().min(1),
+  source_locators: z.array(RemediationSourceLocatorSchema),
+  claim_operands: z.array(RemediationClaimOperandSchema),
+  context_summary: z.object({
+    measurement_units: z.array(z.string()),
+    denominators: z.array(z.string()),
+    temporal_refs: z.array(z.string()),
+    scopes: z.array(z.string()),
+  }),
+  dependency_impact: RemediationDependencyImpactSchema,
+  required_post_correction_verification: z.array(z.string()),
+  patch_generated: z.literal(false),
+  source_write_performed: z.literal(false),
+  auto_remediation_authorized: z.literal(false),
+}).refine(
+  (b) => b.deterministic_candidate === (b.eligibility === 'DETERMINISTIC_GENERATED_DATA_DISCREPANCY'),
+  'deterministic_candidate must be true exclusively for DETERMINISTIC_GENERATED_DATA_DISCREPANCY',
+);
+
+export const RemediationEvidenceArtifactSchema = z.object({
+  schema_version: z.literal(REMEDIATION_SCHEMA),
+  rules_version: z.string().min(1),
+  generated_at: z.string(),
+  sources: z.object({
+    production_commit_sha: sha,
+    remodeling_commit_sha: sha,
+  }),
+  write_back_boundary: z.object({
+    source_writes_enabled: z.literal(false),
+    patch_generation_enabled: z.literal(false),
+    automated_pr_creation_enabled: z.literal(false),
+    phase_e_status: z.literal('NOT_IMPLEMENTED_DEFERRED'),
+  }),
+  summary: z.object({
+    total_bundles: z.number().int().nonnegative(),
+    deterministic_generated_data_discrepancies: z.number().int().nonnegative(),
+    creator_decisions_required: z.number().int().nonnegative(),
+    insufficient_evidence: z.number().int().nonnegative(),
+    intentional_narrative_ambiguity: z.number().int().nonnegative(),
+    remodeling_proposal_divergence: z.number().int().nonnegative(),
+    historical_or_superseded_variation: z.number().int().nonnegative(),
+    unsupported_source_format: z.number().int().nonnegative(),
+    structurally_invalid_source_dataset: z.number().int().nonnegative(),
+    engineering_or_infrastructure_failure: z.number().int().nonnegative(),
+    coverage_lost_excluded: z.number().int().nonnegative(),
+  }),
+  bundles: z.array(RemediationEvidenceBundleSchema),
+  coverage_lost_exclusions: z.array(z.object({
+    issue_id: issueId,
+    previous_finding_id: findingIdRef.nullable(),
+    transition_basis: z.string().min(1),
+    eligibility: z.enum(['UNSUPPORTED_SOURCE_FORMAT', 'INSUFFICIENT_EVIDENCE']),
+    rationale: z.string().min(1),
+  })),
+  limitations: z.array(z.string()),
+  semantic_digest: sha256,
+}).refine(
+  (r) =>
+    r.summary.total_bundles === r.bundles.length
+    && r.summary.coverage_lost_excluded === r.coverage_lost_exclusions.length
+    && r.summary.deterministic_generated_data_discrepancies === r.bundles.filter((b) => b.eligibility === 'DETERMINISTIC_GENERATED_DATA_DISCREPANCY').length
+    && r.summary.creator_decisions_required === r.bundles.filter((b) => b.eligibility === 'CREATOR_DECISION_REQUIRED').length
+    && r.summary.insufficient_evidence === r.bundles.filter((b) => b.eligibility === 'INSUFFICIENT_EVIDENCE').length
+    && r.summary.intentional_narrative_ambiguity === r.bundles.filter((b) => b.eligibility === 'INTENTIONAL_NARRATIVE_AMBIGUITY').length
+    && r.summary.remodeling_proposal_divergence === r.bundles.filter((b) => b.eligibility === 'REMODELING_PROPOSAL_DIVERGENCE').length
+    && r.summary.historical_or_superseded_variation === r.bundles.filter((b) => b.eligibility === 'HISTORICAL_OR_SUPERSEDED_VARIATION').length
+    && r.summary.unsupported_source_format === r.bundles.filter((b) => b.eligibility === 'UNSUPPORTED_SOURCE_FORMAT').length
+    && r.summary.structurally_invalid_source_dataset === r.bundles.filter((b) => b.eligibility === 'STRUCTURALLY_INVALID_SOURCE_DATASET').length
+    && r.summary.engineering_or_infrastructure_failure === r.bundles.filter((b) => b.eligibility === 'ENGINEERING_OR_INFRASTRUCTURE_FAILURE').length,
+  'remediation summary counts must match bundles and coverage_lost_exclusions',
+);
+
 export const JSON_SCHEMA_EXPORTS = Object.freeze({
   'audit.schema.json': AuditSchema,
   'observations.schema.json': StatisticsDatasetSchema,
@@ -1037,6 +1217,8 @@ export const JSON_SCHEMA_EXPORTS = Object.freeze({
   'manifest.schema.json': ArtifactManifestSchema,
   'creative.schema.json': CreativeArtifactSchema,
   'lifecycle.schema.json': FindingLifecycleArtifactSchema,
+  'diagnostic.schema.json': DiagnosticReportArtifactSchema,
+  'remediation.schema.json': RemediationEvidenceArtifactSchema,
   'decisions.schema.json': DecisionArtifactSchema,
   'composition.schema.json': CompositionSchema,
   'page-context.schema.json': PageContextSchema,

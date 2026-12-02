@@ -195,6 +195,28 @@ jobs:
             dist/
             artifacts/
           retention-days: 90
+      - name: Phase D.6 — publish sanitized diagnostic failure summary
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f diagnostics/diagnostic-summary.md ]; then
+            cat diagnostics/diagnostic-summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "### Diagnostic Failure Report — \`RELEASE_BUILD_GATE_FAILED\`"
+              echo "- **Status:** \`DEGRADED_RUN_BLOCKED\` | **Publication eligibility:** \`BLOCKED_FOR_PUBLICATION\`"
+              echo "- **Statistics commit:** \`${GITHUB_SHA}\` | **Run ID:** \`gh-run-${GITHUB_RUN_ID}\`"
+              echo "- **Last-known-good preserved:** \`production_deployment_untouched=true\` (downstream publish job is strictly skipped)."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Phase D.6 — upload isolated diagnostic failure report (non-deployable)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostic-failure-report-${{ github.run_id }}
+          path: diagnostics/
+          retention-days: 14
+          if-no-files-found: ignore
 
   publish:
     name: Publish to Cloudflare Pages
