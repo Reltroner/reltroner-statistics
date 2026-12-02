@@ -170,6 +170,552 @@
       ],
       "additionalProperties": false
     },
+    "coverage": {
+      "type": "object",
+      "properties": {
+        "rules_executed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "supported_fact_families": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "populated_fact_families": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "populated_assigned_fact_families": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "total_corpus_documents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "eligible_documents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "inspected_documents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "inspected_document_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "claims_inspected": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "facts_extracted": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "extracted_production_facts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "extracted_remodeling_facts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "extracted_assigned_facts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "extracted_unknown_facts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "facts_by_predicate": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "pairs_compared": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "comparisons_by_outcome": {
+          "type": "object",
+          "properties": {
+            "compatible_agreement": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "exact_agreement": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "rounded_agreement": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "verified_contradiction": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "potential_inconsistency": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "remodeling_proposal": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "incompatible_scope_or_unit": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "historical_variation": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "scenario_or_estimate": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "insufficient_evidence": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "compatible_agreement",
+            "exact_agreement",
+            "rounded_agreement",
+            "verified_contradiction",
+            "potential_inconsistency",
+            "remodeling_proposal",
+            "incompatible_scope_or_unit",
+            "historical_variation",
+            "scenario_or_estimate",
+            "insufficient_evidence"
+          ],
+          "additionalProperties": false
+        },
+        "missing_source_documents": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "extraction_failures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "entity_id": {
+                "type": "string"
+              },
+              "entity_label": {
+                "type": "string"
+              },
+              "predicate": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "line": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "locator": {
+                "type": "string"
+              },
+              "quote": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "entity_id",
+              "entity_label",
+              "predicate",
+              "path",
+              "line",
+              "locator",
+              "quote",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "unsupported_formats": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evaluated_claim_slots": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "entity_id": {
+                "type": "string"
+              },
+              "predicate": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string"
+              },
+              "temporal_ref": {
+                "type": "string"
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "COMPATIBLE",
+                  "CONFLICT",
+                  "INSUFFICIENT",
+                  "PROPOSAL",
+                  "EXTRACTED_ONLY"
+                ]
+              }
+            },
+            "required": [
+              "entity_id",
+              "predicate",
+              "scope",
+              "temporal_ref",
+              "paths",
+              "status"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "evaluated_claim_pairs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "entity_id": {
+                "type": "string"
+              },
+              "predicate": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string"
+              },
+              "temporal_ref": {
+                "type": "string"
+              },
+              "operand_a": {
+                "type": "object",
+                "properties": {
+                  "side": {
+                    "type": "string",
+                    "enum": [
+                      "production",
+                      "remodeling"
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "slot": {
+                    "type": "string"
+                  },
+                  "rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "unit": {
+                    "type": "string"
+                  },
+                  "denominator": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "measurement_context": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "authority": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "side",
+                  "path",
+                  "slot",
+                  "rule_id",
+                  "unit",
+                  "denominator",
+                  "measurement_context",
+                  "authority"
+                ],
+                "additionalProperties": false
+              },
+              "operand_b": {
+                "type": "object",
+                "properties": {
+                  "side": {
+                    "type": "string",
+                    "enum": [
+                      "production",
+                      "remodeling"
+                    ]
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "slot": {
+                    "type": "string"
+                  },
+                  "rule_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "unit": {
+                    "type": "string"
+                  },
+                  "denominator": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "measurement_context": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "authority": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "side",
+                  "path",
+                  "slot",
+                  "rule_id",
+                  "unit",
+                  "denominator",
+                  "measurement_context",
+                  "authority"
+                ],
+                "additionalProperties": false
+              },
+              "outcome": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "entity_id",
+              "predicate",
+              "scope",
+              "temporal_ref",
+              "operand_a",
+              "operand_b",
+              "outcome"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "invariant_evaluations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "rule_id": {
+                "type": "string"
+              },
+              "side": {
+                "type": "string",
+                "enum": [
+                  "production",
+                  "remodeling"
+                ]
+              },
+              "entity_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "locator": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "EXECUTED_PASS",
+                  "EXECUTED_FAIL",
+                  "SKIPPED",
+                  "UNSUPPORTED_INPUT",
+                  "MISSING_OPERAND",
+                  "EXTRACTION_FAILURE",
+                  "RULE_RETIRED",
+                  "APPLICABILITY_CHANGED"
+                ]
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "rule_id",
+              "side",
+              "entity_id",
+              "path",
+              "locator",
+              "status",
+              "detail"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "rule_executions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "rule_id": {
+                "type": "string"
+              },
+              "family": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "EXECUTED",
+                  "SKIPPED",
+                  "NOT_APPLICABLE",
+                  "FAILED"
+                ]
+              },
+              "facts_extracted": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "checks_evaluated": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "rule_id",
+              "family",
+              "status",
+              "facts_extracted",
+              "checks_evaluated",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "rules_executed",
+        "supported_fact_families",
+        "populated_fact_families",
+        "populated_assigned_fact_families",
+        "total_corpus_documents",
+        "eligible_documents",
+        "inspected_documents",
+        "inspected_document_paths",
+        "claims_inspected",
+        "facts_extracted",
+        "extracted_production_facts",
+        "extracted_remodeling_facts",
+        "extracted_assigned_facts",
+        "extracted_unknown_facts",
+        "facts_by_predicate",
+        "pairs_compared",
+        "comparisons_by_outcome",
+        "missing_source_documents",
+        "extraction_failures",
+        "unsupported_formats",
+        "evaluated_claim_slots"
+      ],
+      "additionalProperties": false
+    },
     "entities": {
       "type": "array",
       "items": {
@@ -479,6 +1025,18 @@
             "type": "string",
             "pattern": "^NAF-[0-9A-F]{12}$"
           },
+          "issue_id": {
+            "type": "string",
+            "pattern": "^ISS-[0-9A-F]{12}$"
+          },
+          "evidence_revision": {
+            "type": "string",
+            "pattern": "^EVR-[0-9A-F]{12}$"
+          },
+          "rule_id": {
+            "type": "string",
+            "minLength": 1
+          },
           "category": {
             "type": "string",
             "enum": [
@@ -592,6 +1150,21 @@
                       "type": "string"
                     },
                     "temporal_ref": {
+                      "type": "string"
+                    },
+                    "rule_id": {
+                      "type": "string"
+                    },
+                    "slot": {
+                      "type": "string"
+                    },
+                    "denominator": {
+                      "type": "string"
+                    },
+                    "measurement_context": {
+                      "type": "string"
+                    },
+                    "authority": {
                       "type": "string"
                     }
                   },

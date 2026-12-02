@@ -31,6 +31,9 @@ jobs:
   build:
     name: Build and verify release candidate
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     env:
       SITE_URL: ${{ vars.SITE_URL }}
     timeout-minutes: 45
@@ -104,6 +107,16 @@ jobs:
       - name: Gate 1 — unit tests and contracts
         if: steps.freshness.outputs.should_build == 'true'
         run: npm test && npm run schemas:check
+      - id: live_baseline
+        name: Phase D.5 — retrieve verified live production baseline artifact (read-only)
+        if: steps.freshness.outputs.should_build == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASELINE_SITE_URL: ${{ vars.SITE_URL || 'https://statistics.reltroner.com' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/fetch-live-baseline.ts --site-url "$BASELINE_SITE_URL" --out-dir .cache/live-baseline --github-output "$GITHUB_OUTPUT"
       - name: Gate 2 — read-only pipeline through the GitHub API (pinned SHAs)
         if: steps.freshness.outputs.should_build == 'true'
         env:
@@ -111,10 +124,18 @@ jobs:
           RELTRONER_PYTHON: python
           PINNED_PROD_SHA: ${{ steps.freshness.outputs.production_sha }}
           PINNED_DRAFT_SHA: ${{ steps.freshness.outputs.remodeling_sha }}
+          BASELINE_DIR: ${{ steps.live_baseline.outputs.baseline_dir }}
+          BASELINE_REASON: ${{ steps.live_baseline.outputs.reason }}
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/pipeline.ts --production-sha "$PINNED_PROD_SHA" --remodeling-sha "$PINNED_DRAFT_SHA"
+          ARGS=(--production-sha "$PINNED_PROD_SHA" --remodeling-sha "$PINNED_DRAFT_SHA" --require-production-baseline)
+          if [ -n "${BASELINE_DIR:-}" ]; then
+            ARGS+=(--baseline-dir "$BASELINE_DIR")
+          elif [ -n "${BASELINE_REASON:-}" ]; then
+            ARGS+=(--baseline-unavailable-reason "$BASELINE_REASON")
+          fi
+          node scripts/pipeline.ts "${ARGS[@]}"
       - name: Gate 3 — Python tests and type check
         if: steps.freshness.outputs.should_build == 'true'
         env:

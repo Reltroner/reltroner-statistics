@@ -4,9 +4,10 @@ import PageIntro from '../../components/PageIntro.astro';
 import CreativeSubnav from '../../components/CreativeSubnav.astro';
 import ImageSlot from '../../components/ImageSlot.astro';
 import ConsistencyAuditExplorer from '../../features/creative/ConsistencyAuditExplorer.tsx';
-import { getCreative } from '../../lib/data.ts';
+import { getCreative, getLifecycle } from '../../lib/data.ts';
 
 const creative = getCreative();
+const lifecycle = getLifecycle();
 ---
 <BaseLayout
   title="Narrative consistency audit"
@@ -29,7 +30,12 @@ const creative = getCreative();
 
   <section class="pb-12">
     <div class="rs-container">
-      <ConsistencyAuditExplorer client:load findings={creative.audit_findings} />
+      <ConsistencyAuditExplorer
+        client:load
+        findings={creative.audit_findings}
+        lifecycle={lifecycle}
+        coverage={creative.coverage ?? null}
+      />
     </div>
   </section>
 </BaseLayout>

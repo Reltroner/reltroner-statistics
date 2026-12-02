@@ -545,7 +545,6 @@ test('D4-24/25: institutional rule contradiction preserves stable ID across unre
   const run2 = await buildRun('<!-- unrelated editorial note -->\n\nAdditional context paragraph.\n\n');
 
   assert.equal(run1.creative.rules_version, CREATIVE_RULES_VERSION);
-  assert.equal(run1.creative.rules_version, '2.4.0');
   assert.doesNotThrow(() => CreativeArtifactSchema.parse(run1.creative));
 
   const check1 = await verifyCreativeEvidence(run1.creative, { production: run1.prod, remodeling: run1.remod, graph: run1.graph, stats: run1.stats });

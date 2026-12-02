@@ -26,13 +26,15 @@ import type {
   NarrativePassageRef,
   NarrativeRelationship,
 } from '../../domain/creative.ts';
+import type { InvariantEvaluationRecord, RuleExecutionRecord } from '../../domain/lifecycle.ts';
 import type { QaCheck } from '../qa.ts';
 import type { SourceSnapshot } from '../comparator.ts';
 import { codeUnitCompare } from '../canonical.ts';
 import { findPassage } from '../evidence.ts';
 import { sha256Hex } from '../git-objects.ts';
-import { runFactConsistencyAudit } from './fact-consistency.ts';
+import { runFactConsistencyAudit, type FactConsistencyAuditOutput } from './fact-consistency.ts';
 import { areLinkedAspectDossiers } from './continuity-contracts.ts';
+import { computeEvidenceRevision, computeStableIssueId, deriveFindingRuleId } from './lifecycle.ts';
 
 function findingId(category: NarrativeAuditCategory, classification: NarrativeFindingClassification, key: string): string {
   return `NAF-${sha256Hex(`${category}|${classification}|${key}`).slice(0, 12).toUpperCase()}`;
@@ -97,18 +99,48 @@ export interface NarrativeAuditInput {
 }
 
 export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<NarrativeAuditFinding[]> {
+  return (await runNarrativeAuditWithCoverage(input)).findings;
+}
+
+export async function runNarrativeAuditWithCoverage(input: NarrativeAuditInput): Promise<{
+  findings: NarrativeAuditFinding[];
+  factAudit: FactConsistencyAuditOutput;
+  rulesExecuted: string[];
+  invariantsEvaluated: InvariantEvaluationRecord[];
+  ruleExecutions: RuleExecutionRecord[];
+}> {
   const { audit, stats, qaProduction, qaRemodeling, entities, production, remodeling, synthetic } = input;
   const findings = new Map<string, NarrativeAuditFinding>();
+  const invariantsEvaluated: InvariantEvaluationRecord[] = [];
+  const auditRuleExecutions: RuleExecutionRecord[] = [
+    { rule_id: 'audit:chronology-calendar-invariants', family: 'chronology', status: stats.timeline.length > 0 ? 'EXECUTED' : 'NOT_APPLICABLE', facts_extracted: 0, checks_evaluated: stats.timeline.length, reason: stats.timeline.length > 0 ? null : 'No timeline records' },
+    { rule_id: 'audit:qa-invariants', family: 'qa_invariants', status: qaProduction.length + qaRemodeling.length > 0 ? 'EXECUTED' : 'SKIPPED', facts_extracted: 0, checks_evaluated: qaProduction.length + qaRemodeling.length, reason: qaProduction.length + qaRemodeling.length > 0 ? null : 'No QA checks executed' },
+    { rule_id: 'audit:duplicate-entity-definition', family: 'entity_identity', status: 'EXECUTED', facts_extracted: 0, checks_evaluated: entities.length, reason: null },
+    { rule_id: 'audit:unreliable-narrator-guard', family: 'epistemic_guards', status: 'EXECUTED', facts_extracted: 0, checks_evaluated: 2, reason: null },
+    { rule_id: 'audit:intentional-ambiguity-guard', family: 'epistemic_guards', status: 'EXECUTED', facts_extracted: 0, checks_evaluated: 2, reason: null },
+    { rule_id: 'audit:institutional-and-tech-boundaries', family: 'institutional_boundaries', status: 'EXECUTED', facts_extracted: 0, checks_evaluated: 2, reason: null },
+    { rule_id: 'audit:declared-unknowns-guard', family: 'epistemic_guards', status: 'EXECUTED', facts_extracted: 0, checks_evaluated: stats.unknowns.length, reason: null },
+    { rule_id: 'audit:draft-production-divergence', family: 'draft_divergence', status: 'EXECUTED', facts_extracted: 0, checks_evaluated: audit.files.length, reason: null },
+  ];
+  const rulesExecuted = new Set<string>(
+    auditRuleExecutions.filter((r) => r.status === 'EXECUTED').map((r) => r.rule_id),
+  );
 
   const push = (f: Omit<NarrativeAuditFinding, 'id'> & { key: string }) => {
     const id = findingId(f.category, f.classification, f.key);
-    const { key: _k, ...rest } = f;
+    const { key, ...rest } = f;
+    const rule_id = rest.rule_id ?? deriveFindingRuleId(key, rest);
+    rulesExecuted.add(rule_id);
     if (!findings.has(id)) {
-      findings.set(id, {
+      const candidate: NarrativeAuditFinding = {
         id,
         ...rest,
+        rule_id,
         ...(synthetic ? { synthetic: true } : {}),
-      });
+      };
+      candidate.issue_id = rest.issue_id ?? computeStableIssueId(candidate, key);
+      candidate.evidence_revision = rest.evidence_revision ?? computeEvidenceRevision(candidate);
+      findings.set(id, candidate);
     }
   };
 
@@ -126,6 +158,15 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
   }
 
   for (const evt of stats.timeline) {
+    invariantsEvaluated.push({
+      rule_id: 'chrono-inverted-interval',
+      side: 'production',
+      entity_id: evt.entity_id ?? `nar:event:${evt.id.toLowerCase()}`,
+      path: evt.source.path,
+      locator: evt.source.pointer ?? evt.id,
+      status: evt.start_bac < evt.end_bac ? 'EXECUTED_FAIL' : 'EXECUTED_PASS',
+      detail: `${evt.label}: start_bac=${evt.start_bac}, end_bac=${evt.end_bac}`,
+    });
     if (evt.start_bac < evt.end_bac) {
       push({
         key: `chrono-inverted:${evt.id}`,
@@ -306,7 +347,23 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
     ['remodeling', qaRemodeling, remodeling],
   ] as const) {
     for (const q of checks) {
-      if (q.result !== 'FAIL' || !snap.entries.has(stats.dataset_path)) continue;
+      const hasDataset = snap.entries.has(stats.dataset_path);
+      invariantsEvaluated.push({
+        rule_id: `qa-invariant:${q.id}`,
+        side: sideLabel,
+        entity_id: null,
+        path: stats.dataset_path,
+        locator: q.pointers[0] ?? q.id,
+        status: !hasDataset
+          ? 'SKIPPED'
+          : q.result === 'PASS'
+            ? 'EXECUTED_PASS'
+            : q.result === 'FAIL'
+              ? 'EXECUTED_FAIL'
+              : 'MISSING_OPERAND',
+        detail: `${q.detail} (observed=${q.observed}, expected=${q.expected})`,
+      });
+      if (q.result !== 'FAIL' || !hasDataset) continue;
       const isGeo = q.id.includes('LAND-AREA');
       push({
         key: `qa-fail:${sideLabel}:${q.id}`,
@@ -659,6 +716,15 @@ export async function runNarrativeAudit(input: NarrativeAuditInput): Promise<Nar
     });
   }
 
-  return [...findings.values()].sort((a, b) => codeUnitCompare(a.id, b.id));
+  invariantsEvaluated.push(...factAudit.invariants_evaluated);
+  const allRuleExecutions = [...auditRuleExecutions, ...factAudit.rule_executions];
+
+  return {
+    findings: [...findings.values()].sort((a, b) => codeUnitCompare(a.id, b.id)),
+    factAudit,
+    rulesExecuted: [...rulesExecuted].sort(codeUnitCompare),
+    invariantsEvaluated,
+    ruleExecutions: allRuleExecutions,
+  };
 }
 

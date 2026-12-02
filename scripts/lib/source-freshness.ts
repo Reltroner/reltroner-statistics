@@ -13,7 +13,9 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { GitHubClient } from '../../src/adapters/github.ts';
+import { FindingLifecycleArtifactSchema } from '../../src/contracts/schemas.ts';
 import { SHA_RE, SOURCE_REPOSITORIES } from '../../src/domain/source.ts';
+import { checkLifecycleBaselineStaleness } from '../../src/engine/creative-intelligence/lifecycle.ts';
 import { RULES_VERSION } from '../../src/engine/scope.ts';
 import { STATISTICS_PAGES_PROJECT, assertStatisticsTarget } from '../guard-pages-target.ts';
 import { BUILD_INFO_PATH, BUILD_INFO_SCHEMA, CANONICAL_ORIGINS } from './statistics-deployment-verification.ts';
@@ -499,6 +501,7 @@ export type PublishEligibilityStatus =
   | 'ARTIFACT_IDENTITY_MISMATCH'
   | 'STALE_STATISTICS_MAIN_BLOCKED'
   | 'STALE_SOURCE_PAIR_BLOCKED'
+  | 'LIFECYCLE_BASELINE_STALE'
   | 'DUPLICATE_RELEASE_ALREADY_PUBLISHED'
   | 'LIVE_IDENTITY_UNAVAILABLE'
   | 'LIVE_IDENTITY_MALFORMED'
@@ -794,6 +797,50 @@ export async function verifyPublishEligibility(opts: VerifyPublishEligibilityOpt
         exit_code: opts.allowDuplicateNoOp ? 0 : 1,
         reason: `DUPLICATE_RELEASE_ALREADY_PUBLISHED: ${siteOrigin} already serves this exact 4-tuple identity and semantic digest (${cand.statistics_commit.slice(0, 12)} / ${cand.production_sha.slice(0, 12)} / ${cand.remodeling_sha.slice(0, 12)} / ${cand.rules_version}).`,
       };
+    }
+
+    // 5b. Phase D.5: if this candidate embeds a BASELINE_VERIFIED lifecycle comparison, verify that
+    //     the live deployment did not advance past that baseline while the candidate was being built.
+    //     BASELINE_UNAVAILABLE never blocks ordinary valid publication.
+    if (opts.artifactsDir) {
+      const lcPath = path.join(opts.artifactsDir, 'lifecycle.json');
+      if (fs.existsSync(lcPath)) {
+        let lcRaw: unknown;
+        try {
+          lcRaw = JSON.parse(fs.readFileSync(lcPath, 'utf8'));
+        } catch (err) {
+          return {
+            ...base,
+            status: 'ARTIFACT_IDENTITY_MISMATCH',
+            eligible: false,
+            exit_code: 1,
+            mismatches: ['lifecycle_malformed'],
+            reason: `Malformed candidate lifecycle.json: ${err instanceof Error ? err.message : String(err)}`,
+          };
+        }
+        const lcParsed = FindingLifecycleArtifactSchema.safeParse(lcRaw);
+        if (!lcParsed.success) {
+          return {
+            ...base,
+            status: 'ARTIFACT_IDENTITY_MISMATCH',
+            eligible: false,
+            exit_code: 1,
+            mismatches: ['lifecycle_schema'],
+            reason: `Candidate lifecycle.json failed schema validation: ${lcParsed.error.issues[0]?.message ?? 'invalid schema'}`,
+          };
+        }
+        const staleness = checkLifecycleBaselineStaleness(lcParsed.data, liveRead.identity, { requireLiveProvenance: true });
+        if (staleness.stale) {
+          return {
+            ...base,
+            status: 'LIFECYCLE_BASELINE_STALE',
+            eligible: false,
+            exit_code: 1,
+            mismatches: staleness.changed_fields,
+            reason: staleness.reason,
+          };
+        }
+      }
     }
   }
 

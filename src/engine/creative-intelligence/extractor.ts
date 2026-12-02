@@ -328,6 +328,11 @@ export async function extractNarrativeKnowledge(input: {
       knownCountrySlugs.add(slug(bm[2]!));
     }
   }
+  const nationBySourceDoc = new Map(
+    stats.entities
+      .filter((e) => e.kind === 'country' && e.source_document)
+      .map((e) => [e.source_document!, `nar:nation:${slug(e.name)}`]),
+  );
   const docEntityByPath = new Map<string, { id: string; kind: NarrativeEntityKind }>();
   for (const file of audit.files) {
     if (file.kind !== 'markdown' || file.path.startsWith('content/blog/') || file.path.startsWith('content/music/') || file.path.startsWith('content/video/')) continue;
@@ -343,8 +348,9 @@ export async function extractNarrativeKnowledge(input: {
     const cite = firstCitableLine(doc.lines);
     if (!cite) continue;
 
-    const existingNationId = `nar:nation:${slug(stem)}`;
-    if (folderKind === 'nation' && entities.has(existingNationId)) {
+    const declaredNationId = nationBySourceDoc.get(file.path);
+    const existingNationId = declaredNationId ?? `nar:nation:${slug(stem)}`;
+    if ((declaredNationId || folderKind === 'nation') && entities.has(existingNationId) && file.classification !== 'DRAFT_ONLY') {
       entities.set(existingNationId, {
         ...entities.get(existingNationId)!, summary: doc.description ?? cite.text, source_path: doc.path, commit_sha: doc.commit_sha, blob_sha: doc.blob_sha,
         evidence_locator: `${doc.path}#L${cite.line}`, evidence_line: cite.line, evidence_quote: cite.text, editorial_updated_at: doc.updated_at,

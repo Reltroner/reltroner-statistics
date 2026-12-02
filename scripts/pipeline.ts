@@ -8,15 +8,17 @@
  *   node scripts/pipeline.ts --production-sha <sha> --remodeling-sha <sha>
  *   node scripts/pipeline.ts --skip-python                     # analytics marked unavailable
  */
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { z } from 'zod';
 import { verifyDeployment } from '../src/adapters/deployment.ts';
+import { loadVerifiedBaselineFromDir } from '../src/adapters/lifecycle-baseline.ts';
 import { loadGitHubSnapshot } from '../src/adapters/snapshot.ts';
-import { AnalyticsSchema, ArtifactManifestSchema, AuditSchema, CompositionSchema, CreativeArtifactSchema, DecisionArtifactSchema, GraphSchema, QaReportSchema, StatisticsDatasetSchema } from '../src/contracts/schemas.ts';
+import { AnalyticsSchema, ArtifactManifestSchema, AuditSchema, CompositionSchema, CreativeArtifactSchema, DecisionArtifactSchema, FindingLifecycleArtifactSchema, GraphSchema, QaReportSchema, StatisticsDatasetSchema } from '../src/contracts/schemas.ts';
+import { SHA_RE } from '../src/domain/source.ts';
 import { compareSources } from '../src/engine/comparator.ts';
-import { buildCreativeIntelligenceArtifact } from '../src/engine/creative-intelligence/index.ts';
+import { buildCreativeIntelligenceArtifact, computeFindingLifecycle } from '../src/engine/creative-intelligence/index.ts';
 import { buildComposition } from '../src/engine/composition.ts';
 import { buildDecisionArtifact } from '../src/engine/decision-intelligence/index.ts';
 import type { MlModel } from '../src/engine/decision-intelligence/ml.ts';
@@ -26,7 +28,11 @@ import { extractStatistics, NCCM_DATASET_PATH } from '../src/engine/observations
 import { runQa } from '../src/engine/qa.ts';
 import { ROOT, createCache, createClient, parseArgs, writeJsonAtomic } from './lib/context.ts';
 
-const args = parseArgs(process.argv.slice(2), ['--production-sha', '--remodeling-sha', '--production-ref', '--remodeling-ref'], ['--skip-python']);
+const args = parseArgs(
+  process.argv.slice(2),
+  ['--production-sha', '--remodeling-sha', '--production-ref', '--remodeling-ref', '--baseline-dir', '--baseline-unavailable-reason'],
+  ['--skip-python', '--require-production-baseline'],
+);
 const str = (k: string) => (typeof args[k] === 'string' ? (args[k] as string) : undefined);
 const log = (m: string) => process.stderr.write(`[pipeline] ${m}\n`);
 const steps: Array<{ id: string; status: 'COMPLETED' | 'SKIPPED'; detail: string }> = [];
@@ -93,6 +99,48 @@ steps.push({
 });
 log(steps.at(-1)!.detail);
 
+// Phase D.5 finding lifecycle & bounded trend comparison against an explicit verified baseline
+// (defaults to the current verified artifacts/ directory prior to atomic swap; degrades cleanly
+// to BASELINE_UNAVAILABLE when absent or invalid without ever blocking valid publication).
+let statisticsCommit: string | null = null;
+const envSha = process.env.GITHUB_SHA?.trim();
+if (envSha && SHA_RE.test(envSha)) {
+  statisticsCommit = envSha;
+} else {
+  try {
+    const gitHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+    if (SHA_RE.test(gitHead)) statisticsCommit = gitHead;
+  } catch {
+    statisticsCommit = null;
+  }
+}
+const baselineDirArg = str('--baseline-dir');
+const requireProdBaseline = args['--require-production-baseline'] === true;
+const explicitUnavailableReason = str('--baseline-unavailable-reason');
+const baselineDir = baselineDirArg
+  ? (path.isAbsolute(baselineDirArg) ? baselineDirArg : path.resolve(ROOT, baselineDirArg))
+  : (requireProdBaseline ? '' : path.join(ROOT, 'artifacts'));
+const baselineLoad = explicitUnavailableReason && !baselineDirArg
+  ? { ok: false as const, reason: explicitUnavailableReason }
+  : loadVerifiedBaselineFromDir(baselineDir, { requireProductionBaseline: requireProdBaseline });
+const lifecycle = computeFindingLifecycle({
+  current: {
+    statistics_commit: statisticsCommit,
+    creative,
+    audit,
+    manifest_sha256: null,
+  },
+  baseline: baselineLoad.ok ? baselineLoad.baseline : null,
+  baseline_unavailable_reason: baselineLoad.ok ? null : (explicitUnavailableReason ?? baselineLoad.reason),
+  generated_at: audit.generated_at,
+});
+steps.push({
+  id: 'lifecycle',
+  status: 'COMPLETED',
+  detail: `${lifecycle.baseline_status} (${lifecycle.baseline_provenance ?? 'UNAVAILABLE'}): ${lifecycle.summary.total_current_findings} current (${lifecycle.summary.new_findings} new, ${lifecycle.summary.persistent_findings} persistent, ${lifecycle.summary.changed_findings} changed, ${lifecycle.summary.reclassified_findings} reclassified, ${lifecycle.summary.verified_resolutions} resolved_verified, ${lifecycle.summary.coverage_loss_events} coverage_lost, ${lifecycle.summary.reopened_issues} reopened), digest ${lifecycle.semantic_digest.slice(0, 16)}`,
+});
+log(steps.at(-1)!.detail);
+
 const staging = path.join(ROOT, 'artifacts.staging');
 fs.rmSync(staging, { recursive: true, force: true });
 fs.mkdirSync(staging, { recursive: true });
@@ -102,6 +150,7 @@ write('observations.json', stats);
 write('qa.json', qa);
 write('graph.json', graph);
 write('creative.json', creative);
+write('lifecycle.json', lifecycle);
 write('composition.json', composition);
 
 if (args['--skip-python']) {
@@ -168,7 +217,7 @@ log(steps.at(-1)!.detail);
 
 // Contract gates: every artifact must validate before anything is published.
 const gates: Array<[string, z.ZodType]> = [
-  ['audit.json', AuditSchema], ['observations.json', StatisticsDatasetSchema], ['qa.json', QaReportSchema], ['graph.json', GraphSchema], ['creative.json', CreativeArtifactSchema], ['composition.json', CompositionSchema], ['decisions.json', DecisionArtifactSchema],
+  ['audit.json', AuditSchema], ['observations.json', StatisticsDatasetSchema], ['qa.json', QaReportSchema], ['graph.json', GraphSchema], ['creative.json', CreativeArtifactSchema], ['lifecycle.json', FindingLifecycleArtifactSchema], ['composition.json', CompositionSchema], ['decisions.json', DecisionArtifactSchema],
   ...(fs.existsSync(analyticsPath) ? [['analytics.json', AnalyticsSchema] as [string, z.ZodType]] : []),
 ];
 for (const [name, schema] of gates) {

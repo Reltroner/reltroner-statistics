@@ -26,6 +26,7 @@ import type {
   NarrativePassageRef,
   NarrativeRelationship,
 } from '../../domain/creative.ts';
+import type { InvariantEvaluationRecord, RuleExecutionRecord } from '../../domain/lifecycle.ts';
 import type { SourceSnapshot } from '../comparator.ts';
 import { codeUnitCompare } from '../canonical.ts';
 import { plainText, readJsonBlob, readLines } from '../evidence.ts';
@@ -134,14 +135,16 @@ export interface ComparableFact {
   temporal_precision?: TemporalPrecision;
   original_date?: string;
   temporal_actor_role?:
-    | 'PRE_FOUNDATION_ANCESTRAL'
-    | 'SOVEREIGN_STATE_ACTION'
-    | 'INSTITUTIONAL_ACTION'
-    | 'PREDECESSOR_INSTITUTION'
-    | 'SUCCESSOR_INSTITUTION'
-    | 'UNCERTAIN';
+  | 'PRE_FOUNDATION_ANCESTRAL'
+  | 'SOVEREIGN_STATE_ACTION'
+  | 'INSTITUTIONAL_ACTION'
+  | 'PREDECESSOR_INSTITUTION'
+  | 'SUCCESSOR_INSTITUTION'
+  | 'UNCERTAIN';
   predecessor_entity_id?: string;
   successor_entity_id?: string;
+  /** Phase D.5 acceptance: stable structural claim slot (value-free, line-free) for collision-free issue lineage. */
+  claim_slot?: string;
 }
 
 export type FactComparisonOutcome =
@@ -187,6 +190,7 @@ export interface FactExtractionCoverage {
   total_corpus_documents: number;
   eligible_documents: number;
   inspected_documents: number;
+  inspected_document_paths: string[];
   temporal_eligible_documents: number;
   temporal_inspected_documents: number;
   continuity_eligible_documents: number;
@@ -248,6 +252,8 @@ export interface FactConsistencyAuditOutput {
   findings: Array<Omit<NarrativeAuditFinding, 'id'> & { key: string }>;
   coverage: FactExtractionCoverage;
   identityRegistry: EntityIdentityRegistry;
+  invariants_evaluated: InvariantEvaluationRecord[];
+  rule_executions: RuleExecutionRecord[];
   /** True when reltronland-vs-depcutland.md had a mismatching foundation year (suppresses false agreement title). */
   rvdFoundationConflict: boolean;
 }
@@ -769,6 +775,8 @@ function canonicalClaimToken(f: ComparableFact): string {
 }
 
 function passageFromFact(f: ComparableFact): NarrativePassageRef {
+  const slot = f.claim_slot ?? (f.path.endsWith('.json') ? f.locator : f.rule_id);
+  const measurementContext = f.price_basis ?? f.metric_id;
   return {
     side: f.source_side,
     repository: f.repository,
@@ -785,6 +793,11 @@ function passageFromFact(f: ComparableFact): NarrativePassageRef {
       scope: f.scope,
       unit: canonicalUnitForFact(f),
       temporal_ref: f.temporal_ref,
+      rule_id: f.rule_id,
+      slot,
+      ...(f.denominator ? { denominator: f.denominator } : {}),
+      ...(measurementContext ? { measurement_context: measurementContext } : {}),
+      authority: f.canon_status,
     },
   };
 }
@@ -1315,10 +1328,11 @@ function extractCountryProfileFacts(
   const failures: FactExtractionIssue[] = [];
   const invariants: ProfileTableInvariantIssue[] = [];
   const path = entity.source_document;
-  const headingStack: Array<{ level: number; status: EpistemicStatus; framing: FactNarrativeFraming }> = [
-    { level: 0, status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' },
+  const headingStack: Array<{ level: number; status: EpistemicStatus; framing: FactNarrativeFraming; headingSlug: string }> = [
+    { level: 0, status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE', headingSlug: 'root' },
   ];
   let sectionCtx: { status: EpistemicStatus; framing: FactNarrativeFraming } = { status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' };
+  const currentHeadingSlug = () => headingStack[headingStack.length - 1]?.headingSlug ?? 'root';
   const ctxRank = (s: EpistemicStatus) => (s === 'ARCHIVED' ? 3 : s === 'PROPOSED' ? 2 : s === 'SCENARIO' || s === 'MODEL_ESTIMATE' ? 1 : 0);
   let inNccmBlock = false;
   let nccmBlockHeaderLine: number | null = null;
@@ -1535,7 +1549,7 @@ function extractCountryProfileFacts(
           ? (local.framing === 'HISTORICAL_SUPERSEDED' ? 'HISTORICAL_SUPERSEDED' : parent.framing)
           : local.framing,
       };
-      headingStack.push({ level, ...merged });
+      headingStack.push({ level, ...merged, headingSlug: slug(plainText(raw)) || 'section' });
       sectionCtx = merged;
       if (!inNccmBlock && /NCCM V6\.5.*Ratified Year 0 National Data/i.test(plainText(raw))) {
         nccmBlockHeaderLine = lineNo;
@@ -1719,6 +1733,7 @@ function extractCountryProfileFacts(
           ...baseFor(lineNo, quote, { ...ctx, status: 'INSUFFICIENT_DATA' }),
           predicate: 'national_population', value: { type: 'null_or_missing', state: 'NULL' },
           unit: 'billion sentients', scope, temporal_ref, calendar: 'BAC', rule_id: 'FACT-PROFILE-POPULATION',
+          claim_slot: `FACT-PROFILE-POPULATION@${currentHeadingSlug()}:${slug(labelCell) || 'row'}`,
         });
         continue;
       }
@@ -1736,6 +1751,7 @@ function extractCountryProfileFacts(
           ...baseFor(lineNo, quote, ctx),
           predicate: 'national_population', value: { type: 'number', value: parsed },
           unit, scope, temporal_ref, calendar: 'BAC', rule_id: 'FACT-PROFILE-POPULATION',
+          claim_slot: `FACT-PROFILE-POPULATION@${currentHeadingSlug()}:${slug(labelCell) || 'row'}`,
           original_value: parsed, original_unit: unit, normalized_value: norm?.value ?? null, normalized_unit: norm?.canonicalUnit,
         });
       } else {
@@ -1788,6 +1804,7 @@ function extractCountryProfileFacts(
           predicate: 'national_land_area', value: { type: 'number', value: parsed },
           unit, scope: 'national_terrestrial_land_area',
           temporal_ref, calendar: 'BAC', rule_id: 'FACT-PROFILE-LAND-AREA',
+          claim_slot: `FACT-PROFILE-LAND-AREA@${currentHeadingSlug()}:${slug(labelCell) || 'row'}`,
           original_value: parsed, original_unit: unit, normalized_value: norm?.value ?? null, normalized_unit: norm?.canonicalUnit,
         });
       } else {
@@ -1818,6 +1835,7 @@ function extractCountryProfileFacts(
           predicate: 'sovereign_foundation_year', value: { type: 'integer_bac', value: Number(m[1]) },
           unit: 'BAC', scope: 'sovereign_foundation', temporal_ref: 'SOVEREIGN_FOUNDATION', calendar: 'BAC',
           rule_id: 'FACT-PROFILE-FOUNDATION',
+          claim_slot: `FACT-PROFILE-FOUNDATION@${currentHeadingSlug()}:${slug(labelCell) || 'row'}`,
         });
       } else {
         failures.push({
@@ -1862,6 +1880,7 @@ function extractCountryProfileFacts(
           predicate: opts.predicate, value: { type: 'number', value: parsed },
           unit: opts.unit, scope: opts.scope, temporal_ref: 'Year 0', calendar: 'BAC',
           rule_id: opts.rule_id, metric_id: opts.metric_id,
+          claim_slot: `${opts.rule_id}@${currentHeadingSlug()}:${slug(labelCell) || 'row'}`,
           denominator: opts.denominator, currency: opts.currency, price_basis: opts.price_basis,
           source_decimals: prec?.decimals ?? null, source_sci_exp: prec?.scientificExp ?? 0,
           original_value: parsed, original_unit: opts.unit,
@@ -1967,8 +1986,8 @@ function extractTimelineDocumentFacts(
   const facts: ComparableFact[] = [];
   const invertedHeadings: Array<{ line: number; start: number; end: number; quote: string }> = [];
   const countryByName = new Map(stats.entities.filter((e) => e.kind === 'country').map((e) => [e.name, e]));
-  const headingStack: Array<{ level: number; status: EpistemicStatus; framing: FactNarrativeFraming }> = [
-    { level: 0, status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' },
+  const headingStack: Array<{ level: number; status: EpistemicStatus; framing: FactNarrativeFraming; headingSlug: string }> = [
+    { level: 0, status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE', headingSlug: 'root' },
   ];
   let sectionCtx: { status: EpistemicStatus; framing: FactNarrativeFraming } = { status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' };
   const ctxRank = (s: EpistemicStatus) => (s === 'ARCHIVED' ? 3 : s === 'PROPOSED' ? 2 : s === 'SCENARIO' || s === 'MODEL_ESTIMATE' ? 1 : 0);
@@ -1994,7 +2013,7 @@ function extractTimelineDocumentFacts(
           ? (local.framing === 'HISTORICAL_SUPERSEDED' ? 'HISTORICAL_SUPERSEDED' : parent.framing)
           : local.framing,
       };
-      headingStack.push({ level, ...merged });
+      headingStack.push({ level, ...merged, headingSlug: slug(plainText(raw)) || 'section' });
       sectionCtx = merged;
       inFoundationTable = false;
       if (level < 2 || level > 3) continue;
@@ -2089,8 +2108,8 @@ function extractStatisticsTableFacts(
 ): ComparableFact[] {
   const facts: ComparableFact[] = [];
   const countryByName = new Map(stats.entities.filter((e) => e.kind === 'country').map((e) => [e.name, e]));
-  const headingStack: Array<{ level: number; status: EpistemicStatus; framing: FactNarrativeFraming }> = [
-    { level: 0, status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' },
+  const headingStack: Array<{ level: number; status: EpistemicStatus; framing: FactNarrativeFraming; headingSlug: string }> = [
+    { level: 0, status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE', headingSlug: 'root' },
   ];
   let sectionCtx: { status: EpistemicStatus; framing: FactNarrativeFraming } = { status: 'CANON_OBSERVED', framing: 'AUTHORITATIVE' };
   const ctxRank = (s: EpistemicStatus) => (s === 'ARCHIVED' ? 3 : s === 'PROPOSED' ? 2 : s === 'SCENARIO' || s === 'MODEL_ESTIMATE' ? 1 : 0);
@@ -2115,7 +2134,7 @@ function extractStatisticsTableFacts(
           ? (local.framing === 'HISTORICAL_SUPERSEDED' ? 'HISTORICAL_SUPERSEDED' : parent.framing)
           : local.framing,
       };
-      headingStack.push({ level, ...merged });
+      headingStack.push({ level, ...merged, headingSlug: slug(plainText(raw)) || 'section' });
       sectionCtx = merged;
       inSdiTable = false;
       continue;
@@ -2427,6 +2446,7 @@ function runComplementaryNccmInvariants(
   blobSha: string,
   entities: readonly NarrativeEntity[],
   stats: StatisticsDataset,
+  evaluationsOut?: InvariantEvaluationRecord[],
 ): Array<Omit<NarrativeAuditFinding, 'id'> & { key: string }> {
   const out: Array<Omit<NarrativeAuditFinding, 'id'> & { key: string }> = [];
   if (production.identity.side !== 'production') return out;
@@ -2434,7 +2454,18 @@ function runComplementaryNccmInvariants(
   const isV65Canon = /^NCCM-V6\.5/i.test(schemaVer);
   const datasetRatStatus = (doc.canon_ratification as Json | undefined)?.status;
   const datasetCanonEligible = datasetRatStatus === undefined ? true : isCanonLabel(datasetRatStatus);
-  if (!datasetCanonEligible) return out;
+  if (!datasetCanonEligible) {
+    evaluationsOut?.push({
+      rule_id: 'nccm-complementary-invariants',
+      side: 'production',
+      entity_id: null,
+      path: datasetPath,
+      locator: 'canon_ratification.status',
+      status: 'APPLICABILITY_CHANGED',
+      detail: 'Dataset canon_ratification.status is not eligible production canon; complementary invariants skipped.',
+    });
+    return out;
+  }
 
   const jsonExactPassage = (locator: string, value: unknown, unitSuffix = ''): NarrativePassageRef => ({
     side: 'production',
@@ -2470,18 +2501,37 @@ function runComplementaryNccmInvariants(
     if (!canonicalEligible) continue;
     const entityId = `country:${slug(name)}`;
     // 1. National SDI 60% individual / 40% institutional composite invariant (only when NCCM V6.5 60/40 model applies).
-    if (
-      isV65Canon
-      && typeof rec.sdi === 'number' && Number.isFinite(rec.sdi)
+    const sdiLocBase = `${coll}[${name}].sdi`;
+    if (!isV65Canon) {
+      evaluationsOut?.push({
+        rule_id: `nccm-sdi-components:${entityId}`,
+        side: 'production',
+        entity_id: entityId,
+        path: datasetPath,
+        locator: sdiLocBase,
+        status: 'APPLICABILITY_CHANGED',
+        detail: `schema_version "${schemaVer || 'unknown'}" is not NCCM-V6.5; 60/40 SDI weighting rule not applicable.`,
+      });
+    } else if (
+      typeof rec.sdi === 'number' && Number.isFinite(rec.sdi)
       && typeof rec.sdi_individual_component === 'number' && Number.isFinite(rec.sdi_individual_component)
       && typeof rec.sdi_institution_component === 'number' && Number.isFinite(rec.sdi_institution_component)
     ) {
       const expected = rec.sdi_individual_component * 0.6 + rec.sdi_institution_component * 0.4;
       // Source contract: national SDI composite is stated to 3 decimal places (half-ULP = 0.0005).
       if (Math.abs(rec.sdi - expected) > 5e-4) {
-        const sdiLoc = `${coll}[${name}].sdi`;
+        const sdiLoc = sdiLocBase;
         const indLoc = `${coll}[${name}].sdi_individual_component`;
         const instLoc = `${coll}[${name}].sdi_institution_component`;
+        evaluationsOut?.push({
+          rule_id: `nccm-sdi-components:${entityId}`,
+          side: 'production',
+          entity_id: entityId,
+          path: datasetPath,
+          locator: sdiLoc,
+          status: 'EXECUTED_FAIL',
+          detail: `observed=${rec.sdi}, expected=${expected.toFixed(4)}`,
+        });
         out.push({
           key: `nccm-sdi-components:${entityId}`,
           category: 'STATISTICAL_STORY_MISMATCH',
@@ -2501,13 +2551,34 @@ function runComplementaryNccmInvariants(
           is_defect: true,
           evidence_mode: 'SINGLE_RECORD_INVARIANT',
         });
+      } else {
+        evaluationsOut?.push({
+          rule_id: `nccm-sdi-components:${entityId}`,
+          side: 'production',
+          entity_id: entityId,
+          path: datasetPath,
+          locator: sdiLocBase,
+          status: 'EXECUTED_PASS',
+          detail: `observed=${rec.sdi}, expected=${expected.toFixed(4)} (within ±0.0005)`,
+        });
       }
+    } else {
+      evaluationsOut?.push({
+        rule_id: `nccm-sdi-components:${entityId}`,
+        side: 'production',
+        entity_id: entityId,
+        path: datasetPath,
+        locator: sdiLocBase,
+        status: 'MISSING_OPERAND',
+        detail: `One or more SDI operands (sdi, sdi_individual_component, sdi_institution_component) are null/missing for ${name}.`,
+      });
     }
 
     // 2. Spatial 3D terrestrial surface and principal habitat 100% share closure invariants.
     if (datasetSpatialCanonEligible && isObj(rec.spatial_3d_canon) && isCanonLabel(rec.spatial_3d_canon.status)) {
       const sp = rec.spatial_3d_canon;
       if (isObj(sp.land_surface_pct)) {
+        const loc = `${coll}[${name}].spatial_3d_canon.land_surface_pct`;
         const entries = SURFACES.map((s) => {
           const val = (sp.land_surface_pct as Json)[s.key];
           return { key: s.key, val: typeof val === 'number' && Number.isFinite(val) ? val : null };
@@ -2516,7 +2587,15 @@ function runComplementaryNccmInvariants(
         if (entries.every((e) => e.val !== null)) {
           const sum = entries.reduce((a, e) => a + (e.val as number), 0);
           if (Math.abs(sum - 100) > SHARE_TOLERANCE) {
-            const loc = `${coll}[${name}].spatial_3d_canon.land_surface_pct`;
+            evaluationsOut?.push({
+              rule_id: `nccm-spatial-surface-sum:${entityId}`,
+              side: 'production',
+              entity_id: entityId,
+              path: datasetPath,
+              locator: loc,
+              status: 'EXECUTED_FAIL',
+              detail: `sum=${sum}%, expected=100%`,
+            });
             out.push({
               key: `nccm-spatial-surface-sum:${entityId}`,
               category: 'GEOGRAPHICAL_INCONSISTENCY',
@@ -2531,10 +2610,31 @@ function runComplementaryNccmInvariants(
               is_defect: true,
               evidence_mode: 'SINGLE_RECORD_INVARIANT',
             });
+          } else {
+            evaluationsOut?.push({
+              rule_id: `nccm-spatial-surface-sum:${entityId}`,
+              side: 'production',
+              entity_id: entityId,
+              path: datasetPath,
+              locator: loc,
+              status: 'EXECUTED_PASS',
+              detail: `sum=${sum}% (closed to 100%)`,
+            });
           }
+        } else {
+          evaluationsOut?.push({
+            rule_id: `nccm-spatial-surface-sum:${entityId}`,
+            side: 'production',
+            entity_id: entityId,
+            path: datasetPath,
+            locator: loc,
+            status: 'MISSING_OPERAND',
+            detail: `Incomplete land_surface_pct operands for ${name}.`,
+          });
         }
       }
       if (isObj(sp.principal_habitat_pct)) {
+        const loc = `${coll}[${name}].spatial_3d_canon.principal_habitat_pct`;
         const entries = HABITATS.map((h) => {
           const val = (sp.principal_habitat_pct as Json)[h.key];
           return { key: h.key, val: typeof val === 'number' && Number.isFinite(val) ? val : null };
@@ -2543,7 +2643,15 @@ function runComplementaryNccmInvariants(
         if (entries.every((e) => e.val !== null)) {
           const sum = entries.reduce((a, e) => a + (e.val as number), 0);
           if (Math.abs(sum - 100) > SHARE_TOLERANCE) {
-            const loc = `${coll}[${name}].spatial_3d_canon.principal_habitat_pct`;
+            evaluationsOut?.push({
+              rule_id: `nccm-spatial-habitat-sum:${entityId}`,
+              side: 'production',
+              entity_id: entityId,
+              path: datasetPath,
+              locator: loc,
+              status: 'EXECUTED_FAIL',
+              detail: `sum=${sum}%, expected=100%`,
+            });
             out.push({
               key: `nccm-spatial-habitat-sum:${entityId}`,
               category: 'GEOGRAPHICAL_INCONSISTENCY',
@@ -2558,7 +2666,27 @@ function runComplementaryNccmInvariants(
               is_defect: true,
               evidence_mode: 'SINGLE_RECORD_INVARIANT',
             });
+          } else {
+            evaluationsOut?.push({
+              rule_id: `nccm-spatial-habitat-sum:${entityId}`,
+              side: 'production',
+              entity_id: entityId,
+              path: datasetPath,
+              locator: loc,
+              status: 'EXECUTED_PASS',
+              detail: `sum=${sum}% (closed to 100%)`,
+            });
           }
+        } else {
+          evaluationsOut?.push({
+            rule_id: `nccm-spatial-habitat-sum:${entityId}`,
+            side: 'production',
+            entity_id: entityId,
+            path: datasetPath,
+            locator: loc,
+            status: 'MISSING_OPERAND',
+            detail: `Incomplete principal_habitat_pct operands for ${name}.`,
+          });
         }
       }
     }
@@ -2578,6 +2706,15 @@ function runComplementaryNccmInvariants(
     const assignedSum = assignedCountries.reduce((s, c) => s + (c.rec.land_area_million_km2 as number), 0);
     const areaFloatTol = 1e-9 * Math.max(1, Math.abs(svc.terrestrial_known_area_million_km2), Math.abs(assignedSum));
     if (assignedCountries.length > 0 && Math.abs(assignedSum - svc.terrestrial_known_area_million_km2) > areaFloatTol) {
+      evaluationsOut?.push({
+        rule_id: 'nccm-spatial-known-area-sum',
+        side: 'production',
+        entity_id: 'nar:world:asthortera',
+        path: datasetPath,
+        locator: 'spatial_volumetric_canon.terrestrial_known_area_million_km2',
+        status: 'EXECUTED_FAIL',
+        detail: `computed=${assignedSum}M km², stated=${svc.terrestrial_known_area_million_km2}M km²`,
+      });
       out.push({
         key: 'nccm-spatial-known-area-sum',
         category: 'GEOGRAPHICAL_INCONSISTENCY',
@@ -2595,10 +2732,29 @@ function runComplementaryNccmInvariants(
         is_defect: true,
         evidence_mode: 'SINGLE_RECORD_INVARIANT',
       });
+    } else if (assignedCountries.length > 0) {
+      evaluationsOut?.push({
+        rule_id: 'nccm-spatial-known-area-sum',
+        side: 'production',
+        entity_id: 'nar:world:asthortera',
+        path: datasetPath,
+        locator: 'spatial_volumetric_canon.terrestrial_known_area_million_km2',
+        status: 'EXECUTED_PASS',
+        detail: `computed=${assignedSum}M km² matches stated=${svc.terrestrial_known_area_million_km2}M km²`,
+      });
     }
     const envTotal = svc.terrestrial_known_area_million_km2 + svc.unallocated_terrestrial_envelope_million_km2;
     const envFloatTol = 1e-9 * Math.max(1, Math.abs(planet.land_area_million_km2), Math.abs(envTotal));
     if (Math.abs(envTotal - planet.land_area_million_km2) > envFloatTol) {
+      evaluationsOut?.push({
+        rule_id: 'nccm-spatial-envelope-sum',
+        side: 'production',
+        entity_id: 'nar:world:asthortera',
+        path: datasetPath,
+        locator: 'planet.land_area_million_km2',
+        status: 'EXECUTED_FAIL',
+        detail: `envelope=${envTotal}M km², planet=${planet.land_area_million_km2}M km²`,
+      });
       out.push({
         key: 'nccm-spatial-envelope-sum',
         category: 'GEOGRAPHICAL_INCONSISTENCY',
@@ -2617,7 +2773,27 @@ function runComplementaryNccmInvariants(
         is_defect: true,
         evidence_mode: 'SINGLE_RECORD_INVARIANT',
       });
+    } else {
+      evaluationsOut?.push({
+        rule_id: 'nccm-spatial-envelope-sum',
+        side: 'production',
+        entity_id: 'nar:world:asthortera',
+        path: datasetPath,
+        locator: 'planet.land_area_million_km2',
+        status: 'EXECUTED_PASS',
+        detail: `envelope=${envTotal}M km² matches planet=${planet.land_area_million_km2}M km²`,
+      });
     }
+  } else {
+    evaluationsOut?.push({
+      rule_id: 'nccm-spatial-envelope-sum',
+      side: 'production',
+      entity_id: 'nar:world:asthortera',
+      path: datasetPath,
+      locator: 'planet.land_area_million_km2',
+      status: 'MISSING_OPERAND',
+      detail: 'spatial_volumetric_canon or planet.land_area_million_km2 operands absent or non-canonical.',
+    });
   }
 
   return out;
@@ -2782,6 +2958,8 @@ export async function runFactConsistencyAudit(input: {
   const findings: Array<Omit<NarrativeAuditFinding, 'id'> & { key: string }> = [];
   const missingDocs: string[] = [];
   const extractionFailures: FactExtractionIssue[] = [];
+  const invariantsEvaluated: InvariantEvaluationRecord[] = [];
+  const ruleExecutions: RuleExecutionRecord[] = [];
   const countryCollections = new Map<string, 'countries_14' | 'countries_5'>();
   const eligibleDocs = new Set<string>();
   const inspectedDocs = new Set<string>();
@@ -2799,7 +2977,25 @@ export async function runFactConsistencyAudit(input: {
     const extracted = extractNccmFacts(production, datasetPath, prodNccmParsed.value, prodNccmEntry.sha);
     facts.push(...extracted.facts);
     for (const [k, v] of extracted.countryCollections) countryCollections.set(k, v);
-    findings.push(...runComplementaryNccmInvariants(production, datasetPath, prodNccmParsed.value, prodNccmEntry.sha, entities, stats));
+    const invBefore = invariantsEvaluated.length;
+    findings.push(...runComplementaryNccmInvariants(production, datasetPath, prodNccmParsed.value, prodNccmEntry.sha, entities, stats, invariantsEvaluated));
+    ruleExecutions.push({
+      rule_id: 'extractor:nccm-json-production',
+      family: 'nccm_structured_json',
+      status: 'EXECUTED',
+      facts_extracted: extracted.facts.length,
+      checks_evaluated: invariantsEvaluated.length - invBefore,
+      reason: null,
+    });
+  } else {
+    ruleExecutions.push({
+      rule_id: 'extractor:nccm-json-production',
+      family: 'nccm_structured_json',
+      status: prodNccmEntry ? 'FAILED' : 'SKIPPED',
+      facts_extracted: 0,
+      checks_evaluated: 0,
+      reason: prodNccmEntry ? `Failed to parse production ${datasetPath}` : `Production ${datasetPath} absent`,
+    });
   }
   if (input.remodeling) {
     const remodNccmEntry = input.remodeling.entries.get(datasetPath);
@@ -3252,15 +3448,107 @@ export async function runFactConsistencyAudit(input: {
   const populatedFactFamilies = PHASE_D4_FACT_FAMILIES.filter((p) => (factsByPredicate[p] ?? 0) > 0);
   const populatedAssignedFactFamilies = PHASE_D4_FACT_FAMILIES.filter((p) => (assignedFactsByPredicate[p] ?? 0) > 0);
 
+  // Record truthful extractor/comparison rule execution telemetry (including rules that executed
+  // cleanly with 0 extracted facts vs skipped/not-applicable rules).
+  ruleExecutions.push(
+    {
+      rule_id: 'extractor:country-profile-markdown',
+      family: 'country_profiles',
+      status: stats.entities.some((e) => e.kind === 'country' && e.source_document) ? 'EXECUTED' : 'NOT_APPLICABLE',
+      facts_extracted: facts.filter((f) => f.rule_id.startsWith('FACT-PROFILE-')).length,
+      checks_evaluated: stats.entities.filter((e) => e.kind === 'country' && e.source_document).length,
+      reason: stats.entities.some((e) => e.kind === 'country' && e.source_document) ? null : 'No country entities declared source_document',
+    },
+    {
+      rule_id: 'extractor:timeline-markdown',
+      family: 'chronology',
+      status: production.entries.has(TIMELINE_DOC_PATH) ? 'EXECUTED' : 'SKIPPED',
+      facts_extracted: facts.filter((f) => f.path === TIMELINE_DOC_PATH).length,
+      checks_evaluated: production.entries.has(TIMELINE_DOC_PATH) ? 1 : 0,
+      reason: production.entries.has(TIMELINE_DOC_PATH) ? null : `${TIMELINE_DOC_PATH} absent`,
+    },
+    {
+      rule_id: 'extractor:sdi-rankings-report',
+      family: 'sdi_rankings',
+      status: production.entries.has(SDI_REPORT_PATH) ? 'EXECUTED' : 'SKIPPED',
+      facts_extracted: facts.filter((f) => f.path === SDI_REPORT_PATH).length,
+      checks_evaluated: production.entries.has(SDI_REPORT_PATH) ? 1 : 0,
+      reason: production.entries.has(SDI_REPORT_PATH) ? null : `${SDI_REPORT_PATH} absent`,
+    },
+    {
+      rule_id: 'extractor:bilateral-foundation-rvd',
+      family: 'bilateral_foundation',
+      status: production.entries.has(RVD_DOC_PATH) ? 'EXECUTED' : 'SKIPPED',
+      facts_extracted: facts.filter((f) => f.path === RVD_DOC_PATH).length,
+      checks_evaluated: production.entries.has(RVD_DOC_PATH) ? 1 : 0,
+      reason: production.entries.has(RVD_DOC_PATH) ? null : `${RVD_DOC_PATH} absent`,
+    },
+    {
+      rule_id: 'extractor:sentient-population-report',
+      family: 'sentient_population',
+      status: production.entries.has(SENTIENT_POP_PATH) ? 'EXECUTED' : 'SKIPPED',
+      facts_extracted: facts.filter((f) => f.path === SENTIENT_POP_PATH).length,
+      checks_evaluated: production.entries.has(SENTIENT_POP_PATH) ? 1 : 0,
+      reason: production.entries.has(SENTIENT_POP_PATH) ? null : `${SENTIENT_POP_PATH} absent`,
+    },
+    {
+      rule_id: 'extractor:chronology-checks',
+      family: 'chronology',
+      status: temporalInspectedDocs.size > 0 ? 'EXECUTED' : 'SKIPPED',
+      facts_extracted: facts.filter((f) => temporalPredSet.has(f.predicate)).length,
+      checks_evaluated: temporalInspectedDocs.size,
+      reason: temporalInspectedDocs.size > 0 ? null : 'No chronology-eligible documents inspected',
+    },
+    {
+      rule_id: 'extractor:continuity-checks',
+      family: 'continuity',
+      status: continuityInspectedDocs.size > 0 ? 'EXECUTED' : 'SKIPPED',
+      facts_extracted: facts.filter((f) => (PHASE_D4_CONTINUITY_FAMILIES as readonly string[]).includes(f.predicate)).length,
+      checks_evaluated: continuityInspectedDocs.size,
+      reason: continuityInspectedDocs.size > 0 ? null : 'No continuity-eligible documents inspected',
+    },
+    {
+      rule_id: 'comparator:pairwise-fact-consistency',
+      family: 'pairwise_consistency',
+      status: 'EXECUTED',
+      facts_extracted: facts.length,
+      checks_evaluated: comparisons.length,
+      reason: null,
+    },
+  );
+  // Also track every distinct fact rule_id observed with its extracted count as EXECUTED
+  const countsByRule = new Map<string, number>();
+  const familyByRule = new Map<string, string>();
+  for (const f of facts) {
+    if (!f.rule_id) continue;
+    countsByRule.set(f.rule_id, (countsByRule.get(f.rule_id) ?? 0) + 1);
+    if (!familyByRule.has(f.rule_id)) familyByRule.set(f.rule_id, f.predicate);
+  }
+  for (const [rid, cnt] of [...countsByRule.entries()].sort(([a], [b]) => codeUnitCompare(a, b))) {
+    if (!ruleExecutions.some((r) => r.rule_id === rid)) {
+      ruleExecutions.push({
+        rule_id: rid,
+        family: familyByRule.get(rid) ?? 'fact_extraction',
+        status: 'EXECUTED',
+        facts_extracted: cnt,
+        checks_evaluated: cnt,
+        reason: null,
+      });
+    }
+  }
+
   return {
     facts,
     comparisons,
     findings,
     identityRegistry,
+    invariants_evaluated: invariantsEvaluated,
+    rule_executions: ruleExecutions,
     coverage: {
       total_corpus_documents: totalCorpusDocuments,
       eligible_documents: eligibleDocs.size,
       inspected_documents: inspectedDocs.size,
+      inspected_document_paths: [...inspectedDocs].sort(codeUnitCompare),
       temporal_eligible_documents: temporalEligibleDocs.size,
       temporal_inspected_documents: temporalInspectedDocs.size,
       continuity_eligible_documents: continuityEligibleDocs.size,
