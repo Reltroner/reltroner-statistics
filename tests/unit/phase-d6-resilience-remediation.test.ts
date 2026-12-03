@@ -435,14 +435,32 @@ test('D6-7: missing or invalid source SHAs remain strictly null in diagnostic re
 });
 
 // ------------------------------------------------------------------ 8. Sanitized diagnostics exclude credentials
-test('D6-8: diagnostic sanitizer strips Bearer tokens, GitHub PATs, API tokens, auth headers, URL credentials, and private keys', () => {
+test('D6-8: diagnostic sanitizer strips Bearer/Basic headers, GitHub PATs, API tokens, URL credentials, and private keys', () => {
+  // Construct explicitly synthetic fixtures at runtime so no static credential-like literal is committed.
+  const syntheticBearer = ['synthetic', 'bearer', 'fixture', '987654'].join('_');
+  const syntheticBasicAuth = Buffer.from(['fixture-user', 'fixture-pass'].join(':'), 'utf8').toString('base64');
+  const syntheticGhToken = ['ghp', 'ab12'.repeat(9)].join('_');
+  const syntheticGhPat = ['github', 'pat', '11fixture00', 'cd34'.repeat(6)].join('_');
+  const syntheticCfToken = ['cf', 'fixture', 'token', 'abc123'].join('_');
+  const syntheticUrlUser = ['fixture', 'user'].join('-');
+  const syntheticUrlPass = ['fixture', 'pass'].join('-');
+  const syntheticUrlAuth = `${syntheticUrlUser}:${syntheticUrlPass}`;
+  const syntheticUrlWithCreds = ['https://', syntheticUrlAuth, '@example.invalid/repos/Reltroner/reltroner-studio'].join('');
+  const syntheticPemBody = 'SYNTHETIC_PEM_FIXTURE_PAYLOAD_NOT_A_REAL_KEY';
+  const syntheticPemBlock = [
+    ['-----BEGIN', 'PRIVATE KEY-----'].join(' '),
+    syntheticPemBody,
+    ['-----END', 'PRIVATE KEY-----'].join(' '),
+  ].join('\n');
+
   const rawSecretError = [
-    'Request failed with Authorization: Bearer super_secret_bearer_token_987654',
-    'ghp_1234567890abcdef1234567890abcdef1234',
-    'github_pat_11ABCDEFGH_0123456789abcdef0123456789',
-    'CLOUDFLARE_API_TOKEN=cf_secret_value_abc123',
-    'https://deployuser:deploypass@api.github.com/repos/Reltroner/reltroner-studio',
-    '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----',
+    `Request failed with Authorization: Bearer ${syntheticBearer}`,
+    `Proxy-Authorization: Basic ${syntheticBasicAuth}`,
+    syntheticGhToken,
+    syntheticGhPat,
+    ['CLOUDFLARE_API_TOKEN', syntheticCfToken].join('='),
+    syntheticUrlWithCreds,
+    syntheticPemBlock,
   ].join('\n');
 
   const sanitized = sanitizeDiagnosticText(rawSecretError);
@@ -460,16 +478,25 @@ test('D6-8: diagnostic sanitizer strips Bearer tokens, GitHub PATs, API tokens, 
   const serialized = `${JSON.stringify(report)}\n${renderDiagnosticMarkdownSummary(report)}\n${sanitized}`;
 
   for (const leaked of [
-    'super_secret_bearer_token_987654',
-    'ghp_1234567890abcdef1234567890abcdef1234',
-    'github_pat_11ABCDEFGH_0123456789abcdef0123456789',
-    'cf_secret_value_abc123',
-    'deployuser:deploypass',
-    'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw',
+    syntheticBearer,
+    syntheticBasicAuth,
+    syntheticGhToken,
+    syntheticGhPat,
+    syntheticCfToken,
+    syntheticUrlAuth,
+    syntheticUrlPass,
+    syntheticPemBody,
   ]) {
-    assert.equal(serialized.includes(leaked), false, `Diagnostic output must NEVER leak secret: ${leaked}`);
+    assert.equal(serialized.includes(leaked), false, `Diagnostic output must NEVER leak synthetic fixture token (len=${leaked.length})`);
   }
   assert.match(serialized, /\[REDACTED/);
+  assert.equal(sanitized.includes('Authorization: [REDACTED]'), true, 'Authorization Bearer header must be redacted');
+  assert.equal(sanitized.includes('Proxy-Authorization: [REDACTED]'), true, 'Proxy-Authorization Basic header must be redacted');
+  assert.equal(sanitized.includes('[REDACTED_GITHUB_TOKEN]'), true, 'GitHub classic token must be redacted');
+  assert.equal(sanitized.includes('[REDACTED_GITHUB_PAT]'), true, 'GitHub fine-grained PAT must be redacted');
+  assert.equal(sanitized.includes('CLOUDFLARE_API_TOKEN=[REDACTED]'), true, 'API token env assignment must be redacted');
+  assert.equal(sanitized.includes('https://[REDACTED]@example.invalid/repos/Reltroner/reltroner-studio'), true, 'URL Basic Auth userinfo must be redacted');
+  assert.equal(sanitized.includes('[REDACTED_PRIVATE_KEY]'), true, 'Private key PEM block must be redacted');
 });
 
 // ------------------------------------------------------------------ 9. Diagnostic upload cannot authorize deployment
