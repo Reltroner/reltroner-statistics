@@ -1,0 +1,269 @@
+{
+  "$id": "https://reltroner-statistics.invalid/schemas/diagnostic.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "reltroner-statistics-diagnostic.v1"
+    },
+    "status": {
+      "type": "string",
+      "const": "DEGRADED_RUN_BLOCKED"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "statistics_commit": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "attempted_sources": {
+      "type": "object",
+      "properties": {
+        "production_sha": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remodeling_sha": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "production_sha",
+        "remodeling_sha"
+      ],
+      "additionalProperties": false
+    },
+    "last_verified_sources": {
+      "type": "object",
+      "properties": {
+        "production_sha": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remodeling_sha": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "manifest_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verified_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "production_sha",
+        "remodeling_sha",
+        "manifest_sha256",
+        "verified_at"
+      ],
+      "additionalProperties": false
+    },
+    "failure_stage": {
+      "type": "string",
+      "enum": [
+        "ingest",
+        "deployment",
+        "compare",
+        "observations",
+        "composition",
+        "qa",
+        "graph",
+        "creative",
+        "lifecycle",
+        "remediation",
+        "analytics",
+        "decisions",
+        "contracts",
+        "build",
+        "runtime",
+        "freshness",
+        "publish_eligibility"
+      ]
+    },
+    "failure_code": {
+      "type": "string",
+      "minLength": 1
+    },
+    "failure_category": {
+      "type": "string",
+      "enum": [
+        "SOURCE_UNAVAILABLE",
+        "SOURCE_IDENTITY_MISMATCH",
+        "BLOB_INTEGRITY_MISMATCH",
+        "UNSUPPORTED_SOURCE_CONTRACT",
+        "MALFORMED_REQUIRED_DATA",
+        "COMPOSITION_INVARIANT_VIOLATION",
+        "EVIDENCE_VERIFICATION_FAILURE",
+        "ARTIFACT_SCHEMA_FAILURE",
+        "ANALYTICS_FAILURE",
+        "BUILD_RUNTIME_VERIFICATION_FAILURE",
+        "STALE_PUBLICATION_CANDIDATE",
+        "INTERNAL_ENGINEERING_FAILURE"
+      ]
+    },
+    "applicable_rule": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "evidence_locator": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sanitized_explanation": {
+      "type": "string",
+      "minLength": 1
+    },
+    "verified_operands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "value": {
+            "type": "string"
+          },
+          "locator": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "value",
+          "locator"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "publication_eligibility": {
+      "type": "string",
+      "const": "BLOCKED_FOR_PUBLICATION"
+    },
+    "last_known_good_preserved": {
+      "type": "object",
+      "properties": {
+        "local_artifacts_intact": {
+          "type": "boolean"
+        },
+        "local_manifest_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "production_deployment_untouched": {
+          "type": "boolean",
+          "const": true
+        },
+        "limitation_note": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "local_artifacts_intact",
+        "local_manifest_sha256",
+        "production_deployment_untouched",
+        "limitation_note"
+      ],
+      "additionalProperties": false
+    },
+    "suggested_human_review_action": {
+      "type": "string",
+      "minLength": 1
+    },
+    "semantic_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "required": [
+    "schema_version",
+    "status",
+    "run_id",
+    "generated_at",
+    "statistics_commit",
+    "attempted_sources",
+    "last_verified_sources",
+    "failure_stage",
+    "failure_code",
+    "failure_category",
+    "applicable_rule",
+    "evidence_locator",
+    "sanitized_explanation",
+    "verified_operands",
+    "publication_eligibility",
+    "last_known_good_preserved",
+    "suggested_human_review_action",
+    "semantic_digest"
+  ],
+  "additionalProperties": false
+}

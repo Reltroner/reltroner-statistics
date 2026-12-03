@@ -145,6 +145,22 @@ import {
   type TransitiveInferenceAssessment,
 } from './continuity-contracts.ts';
 import { extractContinuityFacts, resolveDocCanonicalEntity, runContinuityIntegrityChecks } from './continuity-checks.ts';
+import {
+  buildRemediationEvidenceArtifact,
+  validateRemediationBundleFreshness,
+  type BuildRemediationEvidenceInput,
+} from './remediation.ts';
+import {
+  REMEDIATION_ELIGIBILITY_STATUSES,
+  REMEDIATION_SCHEMA,
+  type RemediationBundleFreshnessResult,
+  type RemediationClaimOperand,
+  type RemediationDependencyImpact,
+  type RemediationEligibilityStatus,
+  type RemediationEvidenceArtifact,
+  type RemediationEvidenceBundle,
+  type RemediationSourceLocator,
+} from '../../domain/remediation.ts';
 import { discoverCreativeOpportunities } from './opportunity-engine.ts';
 import { buildRefactoringPlans } from './refactor-engine.ts';
 import { buildRemodelingScenarios, buildSeedProposals, simulateNarrativeImpact } from './remodel-engine.ts';
@@ -190,17 +206,21 @@ export {
   PHASE_D3_TEMPORAL_FAMILIES,
   PHASE_D4_CONTINUITY_FAMILIES,
   PHASE_D4_FACT_FAMILIES,
+  REMEDIATION_ELIGIBILITY_STATUSES,
+  REMEDIATION_SCHEMA,
   REOPENING_STATUSES,
   RULE_EXECUTION_STATUSES,
   extractNarrativeKnowledge,
   runNarrativeAudit,
   runNarrativeAuditWithCoverage,
   buildPublishedFactAuditCoverage,
+  buildRemediationEvidenceArtifact,
   checkLifecycleBaselineStaleness,
   computeEvidenceRevision,
   computeFindingLifecycle,
   computeStableIssueId,
   deriveFindingRuleId,
+  validateRemediationBundleFreshness,
   classifyPreFoundationEventRole,
   compareComparableFacts,
   extractNccmFacts,
@@ -250,6 +270,7 @@ export type {
   AspectDossierLink,
   AttributionEntityRef,
   AuthoritySemanticKind,
+  BuildRemediationEvidenceInput,
   CategoricalExclusivity,
   CategoricalFactValue,
   CategoricalPolarity,
@@ -293,6 +314,13 @@ export type {
   PublishedExtractionFailure,
   PublishedFactAuditCoverage,
   RelationshipAttributionContext,
+  RemediationBundleFreshnessResult,
+  RemediationClaimOperand,
+  RemediationDependencyImpact,
+  RemediationEligibilityStatus,
+  RemediationEvidenceArtifact,
+  RemediationEvidenceBundle,
+  RemediationSourceLocator,
   ReopeningStatus,
   RuleExecutionRecord,
   RuleExecutionStatus,
