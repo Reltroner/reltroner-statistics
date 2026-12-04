@@ -19,11 +19,17 @@
  *    branch prefix or mutable PR body alone), zero direct `main` writes, zero force-push, zero auto-merge.
  *  - WB-G08: Independent activation gate `STATISTICS_WRITE_BACK_ENABLED === 'true'` exact match only,
  *    independent of `STATISTICS_AUTO_PUBLISH_ENABLED=true`, with emergency suspension preserving read-only analysis.
+ *  - WB-G09 (OWNER_RATIFIED): Mandatory initial operational pilot global cap `max_open_bot_prs_global = 1`
+ *    (alongside `max_prs_per_run = 1`), counting all authentic open Statistics-owned correction PRs in
+ *    `Reltroner/reltroner-studio` across complete paginated discovery regardless of issue, country, patch
+ *    rule, draft status, or staleness; fails closed if discovery/ownership verification is incomplete;
+ *    revalidated inside the serialized privileged boundary before consequential writes; never auto-closes,
+ *    merges, rebases, overwrites, or deletes an existing correction PR to free capacity.
  */
 import { SUPPORTED_PATCH_RULE_IDS, type PatchGeneratorContractProvenance, type SupportedPatchRuleId } from './patch-proposal.ts';
 
 export const WRITE_BACK_RECEIPT_SCHEMA = 'reltroner-statistics-write-back-receipt.v1' as const;
-export const WRITE_BACK_POLICY_VERSION = 'E2-1.1.0-RS-WB-GOV-001' as const;
+export const WRITE_BACK_POLICY_VERSION = 'E2-1.2.0-RS-WB-GOV-001-WBG09' as const;
 export const WRITE_BACK_ACTIVATION_VARIABLE = 'STATISTICS_WRITE_BACK_ENABLED' as const;
 export const WRITE_BACK_ENVIRONMENT_NAME = 'statistics-write-back' as const;
 export const WRITE_BACK_PROPOSED_APP_NAME = 'Reltroner Statistics Write-Back' as const;
@@ -37,6 +43,7 @@ export const WRITE_BACK_DISPOSITIONS = Object.freeze([
   'VERIFICATION_FAILED',
   'CREDENTIAL_UNAVAILABLE',
   'DUPLICATE_PR_EXISTS',
+  'GLOBAL_OPEN_PR_LIMIT_REACHED',
   'DRAFT_PR_CREATED',
   'PARTIAL_OPERATION_REQUIRES_REVIEW',
 ] as const);
@@ -105,11 +112,14 @@ export const WRITE_BACK_GOVERNANCE_POLICY = Object.freeze({
   minimum_github_app_permissions: MINIMUM_GITHUB_APP_PERMISSIONS,
   forbidden_github_app_permissions: FORBIDDEN_GITHUB_APP_PERMISSIONS,
   max_prs_per_run: 1 as const,
-  recommended_pilot_global_open_bot_prs: 1 as const,
+  max_open_bot_prs_global: 1 as const,
+  global_open_bot_pr_cap_ratified: true as const,
+  global_open_bot_pr_cap_policy_id: 'WB-G09' as const,
   draft_only: true as const,
   direct_main_writes_forbidden: true as const,
   force_push_forbidden: true as const,
   auto_merge_forbidden: true as const,
+  auto_close_or_overwrite_existing_pr_forbidden: true as const,
   branch_deletion_outside_bot_scope_forbidden: true as const,
   workflow_and_credential_edits_forbidden: true as const,
   creator_review_mandatory: true as const,
@@ -119,7 +129,7 @@ export const WRITE_BACK_GOVERNANCE_POLICY = Object.freeze({
   kill_switch_mechanism:
     'Unset or set repository variable STATISTICS_WRITE_BACK_ENABLED=false, disable .github/workflows/write-back.yml, or suspend/uninstall the dedicated repository-scoped GitHub App. Limitation: an already-dispatched HTTP write request in flight cannot be aborted mid-flight and reconciles as DRAFT_PR_CREATED or PARTIAL_OPERATION_REQUIRES_REVIEW. Ordinary read-only analysis and STATISTICS_AUTO_PUBLISH_ENABLED=true remain unaffected.',
   expansion_policy:
-    'Expanding target repositories (such as Reltroner/reltroner-studio-remodeling), adding generated-field rule families, increasing max_prs_per_run, or enforcing a global open-bot-PR pilot cap requires a separate explicit owner authorization and policy version bump.',
+    'Expanding target repositories (such as Reltroner/reltroner-studio-remodeling), adding generated-field rule families, or increasing max_prs_per_run or max_open_bot_prs_global above the owner-ratified pilot limits (1 / 1 under WB-G07 and WB-G09) requires a separate explicit owner authorization and policy version bump.',
 });
 
 export interface WriteBackActivationStatus {
@@ -221,6 +231,10 @@ export interface WriteBackExecutionReceipt {
   limits: {
     max_prs_per_run: 1;
     prs_created_this_run: number;
+    max_open_bot_prs_global: 1;
+    observed_open_bot_prs_global: number | null;
+    open_bot_pr_discovery_complete: boolean | null;
+    open_bot_pr_numbers: number[];
   };
   reason: string;
   limitations: string[];
@@ -246,6 +260,13 @@ export interface ExistingPullRequestSummary {
   author_type?: 'Bot' | 'User' | 'Organization' | 'Unknown';
   /** Repository full name owning the PR head branch (must equal Reltroner/reltroner-studio, never a fork). */
   head_repo_full_name?: string;
+}
+
+export interface OpenPullRequestDiscoveryResult {
+  pull_requests: ExistingPullRequestSummary[];
+  complete: boolean;
+  pages_fetched: number;
+  incomplete_reason: string | null;
 }
 
 export interface CommitSingleFileParams {
@@ -309,7 +330,7 @@ export interface WriteBackGovernanceEnvironmentEvidence {
   approved_app_slug?: string | null;
   approved_installation_id?: string | null;
   expected_bot_actor_login?: string | null;
-  /** Optional global open bot-owned PR cap (recommended pilot policy = 1, requires separate owner confirmation). */
+  /** Mandatory owner-ratified pilot global cap (WB-G09: must equal 1 if specified; any override != 1 fails closed). */
   max_open_bot_prs_global?: number | null;
 }
 
@@ -399,7 +420,7 @@ export function validateGitHubAppTokenGrant(
 export interface WriteBackGitHubAdapter {
   getBranchHead(repository: string, branch: string): Promise<{ sha: string } | null>;
   getFileBlobSha(repository: string, path: string, ref: string): Promise<{ blob_sha: string } | null>;
-  listOpenPullRequests(repository: string): Promise<ExistingPullRequestSummary[]>;
+  listOpenPullRequests(repository: string): Promise<OpenPullRequestDiscoveryResult>;
   createBranch(repository: 'Reltroner/reltroner-studio', branchName: string, baseSha: string): Promise<{ ref: string; sha: string }>;
   commitSingleFileOnBotBranch(params: CommitSingleFileParams): Promise<{ commit_sha: string; content_blob_sha: string }>;
   createDraftPullRequest(params: CreateDraftPrParams): Promise<{ number: number; url: string; draft: boolean; head_ref: string; base_ref: string }>;

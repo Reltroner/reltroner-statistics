@@ -21,6 +21,7 @@ import {
   type CommitSingleFileParams,
   type CreateDraftPrParams,
   type ExistingPullRequestSummary,
+  type OpenPullRequestDiscoveryResult,
   type WriteBackGitHubAdapter,
   type WriteBackTokenGrant,
   type WriteBackTokenProvider,
@@ -35,6 +36,7 @@ export {
   type CommitSingleFileParams,
   type CreateDraftPrParams,
   type ExistingPullRequestSummary,
+  type OpenPullRequestDiscoveryResult,
   type WriteBackGitHubAdapter,
   type WriteBackTokenGrant,
   type WriteBackTokenProvider,
@@ -82,12 +84,19 @@ export interface GitHubRestWriteBackAdapterOptions {
   token: string;
   fetchImpl?: typeof fetch;
   baseUrl?: string;
+  /** Safety page ceiling for paginated open PR discovery (WB-G09); exceeding it returns complete=false (fail closed). */
+  maxDiscoveryPages?: number;
+}
+
+function hasRelNextLink(linkHeader: string | null): boolean {
+  if (!linkHeader) return false;
+  return /<[^>]+>\s*;\s*rel="next"/i.test(linkHeader);
 }
 
 /**
  * Real GitHub REST implementation of `WriteBackGitHubAdapter`.
  * Never stores credentials on disk, never logs tokens, and structurally blocks direct main writes,
- * unauthorized repositories/paths, non-draft PRs, force-pushes, and automatic merges.
+ * unauthorized repositories/paths, non-draft PRs, force-pushes, automatic merges, and PR auto-closing.
  */
 export function createGitHubRestWriteBackAdapter(opts: GitHubRestWriteBackAdapterOptions): WriteBackGitHubAdapter {
   const token = opts.token.trim();
@@ -96,8 +105,13 @@ export function createGitHubRestWriteBackAdapter(opts: GitHubRestWriteBackAdapte
   }
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const baseUrl = (opts.baseUrl ?? 'https://api.github.com').replace(/\/+$/, '');
+  const maxDiscoveryPages = Math.max(1, opts.maxDiscoveryPages ?? 20);
 
-  async function requestJson<T>(method: 'GET' | 'POST' | 'PUT', apiPath: string, body?: unknown): Promise<{ status: number; data: T | null }> {
+  async function requestJson<T>(
+    method: 'GET' | 'POST' | 'PUT',
+    apiPath: string,
+    body?: unknown,
+  ): Promise<{ status: number; data: T | null; headers: Headers }> {
     let res: Response;
     try {
       res = await fetchImpl(`${baseUrl}${apiPath}`, {
@@ -117,7 +131,7 @@ export function createGitHubRestWriteBackAdapter(opts: GitHubRestWriteBackAdapte
     }
 
     if (res.status === 404) {
-      return { status: 404, data: null };
+      return { status: 404, data: null, headers: res.headers };
     }
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
@@ -129,7 +143,7 @@ export function createGitHubRestWriteBackAdapter(opts: GitHubRestWriteBackAdapte
       );
     }
     const parsed = (await res.json()) as T;
-    return { status: res.status, data: parsed };
+    return { status: res.status, data: parsed, headers: res.headers };
   }
 
   return {
@@ -153,9 +167,9 @@ export function createGitHubRestWriteBackAdapter(opts: GitHubRestWriteBackAdapte
       return sha && SHA_RE.test(sha) ? { blob_sha: sha } : null;
     },
 
-    async listOpenPullRequests(repository: string): Promise<ExistingPullRequestSummary[]> {
+    async listOpenPullRequests(repository: string): Promise<OpenPullRequestDiscoveryResult> {
       assertAuthorizedRepository(repository);
-      const { data } = await requestJson<Array<{
+      type RawPull = {
         number: number;
         html_url: string;
         state: 'open' | 'closed';
@@ -165,26 +179,64 @@ export function createGitHubRestWriteBackAdapter(opts: GitHubRestWriteBackAdapte
         user?: { login?: string; type?: string } | null;
         head: { ref: string; sha: string; repo?: { full_name?: string } | null };
         base: { ref: string };
-      }>>('GET', `/repos/${repository}/pulls?state=open&base=main&per_page=100`);
-      return (data ?? []).map((pr) => {
-        const rawType = pr.user?.type;
-        const authorType: ExistingPullRequestSummary['author_type'] =
-          rawType === 'Bot' || rawType === 'User' || rawType === 'Organization' ? rawType : 'Unknown';
-        return {
-          number: pr.number,
-          url: pr.html_url,
-          state: pr.state,
-          draft: Boolean(pr.draft),
-          title: pr.title,
-          body: pr.body ?? '',
-          head_ref: pr.head.ref,
-          head_sha: pr.head.sha,
-          base_ref: pr.base.ref,
-          author_login: pr.user?.login ?? '',
-          author_type: authorType,
-          head_repo_full_name: pr.head.repo?.full_name ?? '',
-        };
-      });
+      };
+      const seen = new Map<number, ExistingPullRequestSummary>();
+      let page = 1;
+      let pagesFetched = 0;
+
+      while (true) {
+        const { data, headers } = await requestJson<RawPull[]>(
+          'GET',
+          `/repos/${repository}/pulls?state=open&per_page=100&page=${page}`,
+        );
+        pagesFetched += 1;
+        if (!Array.isArray(data)) {
+          return {
+            pull_requests: [...seen.values()],
+            complete: false,
+            pages_fetched: pagesFetched,
+            incomplete_reason: `GitHub open PR discovery page ${page} returned a non-array response.`,
+          };
+        }
+        for (const pr of data) {
+          const rawType = pr.user?.type;
+          const authorType: ExistingPullRequestSummary['author_type'] =
+            rawType === 'Bot' || rawType === 'User' || rawType === 'Organization' ? rawType : 'Unknown';
+          seen.set(pr.number, {
+            number: pr.number,
+            url: pr.html_url,
+            state: pr.state,
+            draft: Boolean(pr.draft),
+            title: pr.title,
+            body: pr.body ?? '',
+            head_ref: pr.head.ref,
+            head_sha: pr.head.sha,
+            base_ref: pr.base.ref,
+            author_login: pr.user?.login ?? '',
+            author_type: authorType,
+            head_repo_full_name: pr.head.repo?.full_name ?? '',
+          });
+        }
+        const linkNext = hasRelNextLink(headers.get('link'));
+        const moreLikely = linkNext || data.length >= 100;
+        if (!moreLikely) {
+          return {
+            pull_requests: [...seen.values()],
+            complete: true,
+            pages_fetched: pagesFetched,
+            incomplete_reason: null,
+          };
+        }
+        if (page >= maxDiscoveryPages) {
+          return {
+            pull_requests: [...seen.values()],
+            complete: false,
+            pages_fetched: pagesFetched,
+            incomplete_reason: `Open PR discovery reached pagination ceiling (${maxDiscoveryPages} page(s)) while additional pages remain.`,
+          };
+        }
+        page += 1;
+      }
     },
 
     async createBranch(

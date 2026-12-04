@@ -9,7 +9,7 @@
     },
     "policy_version": {
       "type": "string",
-      "const": "E2-1.1.0-RS-WB-GOV-001"
+      "const": "E2-1.2.0-RS-WB-GOV-001-WBG09"
     },
     "run_id": {
       "type": "string",
@@ -28,6 +28,7 @@
         "VERIFICATION_FAILED",
         "CREDENTIAL_UNAVAILABLE",
         "DUPLICATE_PR_EXISTS",
+        "GLOBAL_OPEN_PR_LIMIT_REACHED",
         "DRAFT_PR_CREATED",
         "PARTIAL_OPERATION_REQUIRES_REVIEW"
       ]
@@ -489,11 +490,45 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 1
+        },
+        "max_open_bot_prs_global": {
+          "type": "number",
+          "const": 1
+        },
+        "observed_open_bot_prs_global": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "open_bot_pr_discovery_complete": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "open_bot_pr_numbers": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          }
         }
       },
       "required": [
         "max_prs_per_run",
-        "prs_created_this_run"
+        "prs_created_this_run",
+        "max_open_bot_prs_global",
+        "observed_open_bot_prs_global",
+        "open_bot_pr_discovery_complete",
+        "open_bot_pr_numbers"
       ],
       "additionalProperties": false
     },

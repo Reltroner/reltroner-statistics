@@ -1,0 +1,65 @@
+name: Read-only closed-loop reconciliation (Phase E.3)
+
+# RS-AUTO-INTEGRITY-009 Phase E.3 (Slice 13.1) — Bounded Autonomous Read-Only Reconciliation.
+#
+# Governance boundaries:
+#  - Strictly read-only (`contents: read`, `actions: read` only): ZERO write permissions,
+#    ZERO write credentials, ZERO access to `statistics-write-back` or `production` environments,
+#    ZERO source writes, ZERO PR mutations, ZERO canon ratification.
+#  - Preserves reconciliation capability even while `STATISTICS_WRITE_BACK_ENABLED` is unset/disabled.
+#  - Never triggered by pull_request, pull_request_target, or arbitrary repository_dispatch payloads.
+#  - Uploads schema-validated reconciliation output strictly as an isolated non-deployable artifact.
+
+on:
+  schedule:
+    # Bounded daily read-only reconciliation check (offset after write-back readiness check).
+    - cron: '15 4 * * *'
+  workflow_dispatch:
+    inputs:
+      max_runs:
+        description: 'Maximum retained write-back.yml main runs to inspect (1..50, default 20)'
+        required: false
+        type: string
+        default: '20'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: statistics-closed-loop-reconcile
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    name: Phase E.3 — read-only closed-loop verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - name: Autonomous read-only closed-loop reconciliation (live verified artifacts + retained receipts)
+        id: e3_reconcile
+        env:
+          SITE_URL: ${{ vars.SITE_URL || 'https://statistics.reltroner.com' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          MAX_RUNS="${{ inputs.max_runs || '20' }}"
+          node scripts/reconcile-closed-loop.ts \
+            --mode live \
+            --max-runs "$MAX_RUNS" \
+            --out-dir diagnostics/closed-loop \
+            --github-output "$GITHUB_OUTPUT" \
+            --step-summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload sanitized closed-loop reconciliation artifact (non-deployable)
+        uses: actions/upload-artifact@v4
+        with:
+          name: closed-loop-reconciliation-${{ github.run_id }}
+          path: diagnostics/closed-loop/
+          retention-days: 30
+          if-no-files-found: error

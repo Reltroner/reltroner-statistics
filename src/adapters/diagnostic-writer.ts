@@ -189,6 +189,55 @@ export function promoteStagingArtifacts(input: {
 }
 
 /**
+ * Verify (lexically AND via realpath/symlink/Windows-junction resolution) that `outputDir`
+ * is strictly isolated outside `artifacts/`, `artifacts.previous/`, and `dist/`.
+ */
+export function assertIsolatedOutputDirectory(input: {
+  outputDir: string;
+  artifactsDir: string;
+  previousArtifactsDir?: string;
+  distDir?: string;
+  label?: string;
+}): void {
+  const label = input.label ?? 'Diagnostic output directory';
+  if (isSameOrInside(input.outputDir, input.artifactsDir)) {
+    throw new Error(`${label} must remain strictly isolated outside artifacts/.`);
+  }
+  if (input.previousArtifactsDir && isSameOrInside(input.outputDir, input.previousArtifactsDir)) {
+    throw new Error(`${label} must remain strictly isolated outside artifacts.previous/.`);
+  }
+  if (input.distDir && isSameOrInside(input.outputDir, input.distDir)) {
+    throw new Error(`${label} must remain strictly isolated outside dist/.`);
+  }
+}
+
+/**
+ * Atomically write a JSON + Markdown operational report strictly outside deployable directories,
+ * re-verifying realpath isolation after creating the output directory.
+ */
+export function writeIsolatedJsonAndMarkdown(input: {
+  outputDir: string;
+  artifactsDir: string;
+  previousArtifactsDir?: string;
+  distDir?: string;
+  jsonFilename: string;
+  markdownFilename: string;
+  jsonContent: string;
+  markdownContent: string;
+  label?: string;
+}): { jsonPath: string; markdownPath: string } {
+  assertIsolatedOutputDirectory(input);
+  fs.mkdirSync(input.outputDir, { recursive: true });
+  // Re-verify post-creation real path in case an intermediate component is a symlink/junction.
+  assertIsolatedOutputDirectory({ ...input, label: `Resolved ${input.label ?? 'output directory'}` });
+  const jsonPath = path.join(input.outputDir, input.jsonFilename);
+  const markdownPath = path.join(input.outputDir, input.markdownFilename);
+  writeTextAtomic(jsonPath, input.jsonContent);
+  writeTextAtomic(markdownPath, input.markdownContent);
+  return { jsonPath, markdownPath };
+}
+
+/**
  * Schema-validate and write `pipeline-diagnostic.json` and `diagnostic-summary.md` strictly
  * into an isolated diagnostics directory outside `artifacts/`, `artifacts.previous/`, and `dist/`
  * (including symlink/reparse-point and Windows case-insensitive path-alias checks).
@@ -200,33 +249,27 @@ export function writePipelineDiagnosticReport(input: {
   distDir?: string;
   report: DiagnosticReportArtifact;
 }): { jsonPath: string; markdownPath: string } {
-  if (isSameOrInside(input.diagnosticsDir, input.artifactsDir)) {
-    throw new Error('Diagnostic output directory must remain strictly isolated outside artifacts/.');
-  }
-  if (input.previousArtifactsDir && isSameOrInside(input.diagnosticsDir, input.previousArtifactsDir)) {
-    throw new Error('Diagnostic output directory must remain strictly isolated outside artifacts.previous/.');
-  }
-  if (input.distDir && isSameOrInside(input.diagnosticsDir, input.distDir)) {
-    throw new Error('Diagnostic output directory must remain strictly isolated outside dist/.');
-  }
+  assertIsolatedOutputDirectory({
+    outputDir: input.diagnosticsDir,
+    artifactsDir: input.artifactsDir,
+    previousArtifactsDir: input.previousArtifactsDir,
+    distDir: input.distDir,
+    label: 'Diagnostic output directory',
+  });
 
   try {
     const validated = DiagnosticReportArtifactSchema.parse(input.report) as DiagnosticReportArtifact;
-    fs.mkdirSync(input.diagnosticsDir, { recursive: true });
-    // Re-verify post-creation real path in case an intermediate component is a symlink/junction.
-    if (
-      isSameOrInside(input.diagnosticsDir, input.artifactsDir)
-      || (input.previousArtifactsDir && isSameOrInside(input.diagnosticsDir, input.previousArtifactsDir))
-      || (input.distDir && isSameOrInside(input.diagnosticsDir, input.distDir))
-    ) {
-      throw new Error('Resolved diagnostic directory aliases a protected artifact or dist path.');
-    }
-    const jsonPath = path.join(input.diagnosticsDir, 'pipeline-diagnostic.json');
-    const markdownPath = path.join(input.diagnosticsDir, 'diagnostic-summary.md');
-
-    writeTextAtomic(jsonPath, `${JSON.stringify(validated, null, 2)}\n`);
-    writeTextAtomic(markdownPath, renderDiagnosticMarkdownSummary(validated));
-    return { jsonPath, markdownPath };
+    return writeIsolatedJsonAndMarkdown({
+      outputDir: input.diagnosticsDir,
+      artifactsDir: input.artifactsDir,
+      previousArtifactsDir: input.previousArtifactsDir,
+      distDir: input.distDir,
+      jsonFilename: 'pipeline-diagnostic.json',
+      markdownFilename: 'diagnostic-summary.md',
+      jsonContent: `${JSON.stringify(validated, null, 2)}\n`,
+      markdownContent: renderDiagnosticMarkdownSummary(validated),
+      label: 'Diagnostic output directory',
+    });
   } catch (err) {
     throw new Error(`Diagnostic emission failed: ${formatSanitizedErrorMessage(err, 600)}`);
   }

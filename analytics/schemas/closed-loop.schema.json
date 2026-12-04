@@ -1,0 +1,792 @@
+{
+  "$id": "https://reltroner-statistics.invalid/schemas/closed-loop.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "reltroner-statistics-closed-loop.v1"
+    },
+    "policy_version": {
+      "type": "string",
+      "const": "E3-1.1.0-RS-WB-GOV-001"
+    },
+    "reconciliation_mode": {
+      "type": "string",
+      "enum": [
+        "LIVE_VERIFIED_RECONCILIATION",
+        "LOCAL_ARTIFACT_RECONCILIATION",
+        "SYNTHETIC_FIXTURE_RECONCILIATION"
+      ]
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "sources": {
+      "type": "object",
+      "properties": {
+        "statistics_commit": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "production_commit_sha": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remodeling_commit_sha": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "analysis_parity_verified": {
+          "type": "boolean"
+        },
+        "analysis_parity_detail": {
+          "type": "string",
+          "minLength": 1
+        },
+        "deployment_provenance": {
+          "type": "string",
+          "enum": [
+            "LIVE_PRODUCTION_DEPLOYED_BASELINE",
+            "LOCAL_VERIFIED_ARTIFACTS",
+            "SYNTHETIC_TEST_FIXTURE",
+            "UNAVAILABLE"
+          ]
+        },
+        "verified_deployment_run_id": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verified_artifact_id": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "manifest_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "statistics_commit",
+        "production_commit_sha",
+        "remodeling_commit_sha",
+        "analysis_parity_verified",
+        "analysis_parity_detail",
+        "deployment_provenance",
+        "verified_deployment_run_id",
+        "verified_artifact_id",
+        "manifest_sha256"
+      ],
+      "additionalProperties": false
+    },
+    "receipt_history": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "VERIFIED_RECEIPTS_RETRIEVED",
+            "VERIFIED_EMPTY_HISTORY",
+            "HISTORY_EXPIRED",
+            "HISTORY_UNAVAILABLE"
+          ]
+        },
+        "runs_inspected": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "artifacts_inspected": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "duplicates_deduplicated": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "expired_artifacts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "run_id": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "artifact_id": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "expires_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "run_id",
+              "artifact_id",
+              "name",
+              "expires_at"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "status",
+        "runs_inspected",
+        "artifacts_inspected",
+        "duplicates_deduplicated",
+        "expired_artifacts",
+        "detail"
+      ],
+      "additionalProperties": false
+    },
+    "boundary": {
+      "type": "object",
+      "properties": {
+        "read_only_reconciliation": {
+          "type": "boolean",
+          "const": true
+        },
+        "source_writes_performed": {
+          "type": "boolean",
+          "const": false
+        },
+        "persistent_database_used": {
+          "type": "boolean",
+          "const": false
+        },
+        "automatic_pr_mutation_performed": {
+          "type": "boolean",
+          "const": false
+        },
+        "canon_ratified": {
+          "type": "boolean",
+          "const": false
+        }
+      },
+      "required": [
+        "read_only_reconciliation",
+        "source_writes_performed",
+        "persistent_database_used",
+        "automatic_pr_mutation_performed",
+        "canon_ratified"
+      ],
+      "additionalProperties": false
+    },
+    "overall_status": {
+      "type": "string",
+      "enum": [
+        "VERIFIED_EMPTY_HISTORY",
+        "NO_WRITE_BACK_ACTIONS_TO_RECONCILE",
+        "HISTORY_UNAVAILABLE",
+        "ALL_RECONCILED_VERIFIED",
+        "PENDING_CREATOR_REVIEW",
+        "ATTENTION_REQUIRED"
+      ]
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "receipts_inspected": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "duplicates_deduplicated": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "actionable_records": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "no_write_back_actions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pending_creator_review": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "merged_awaiting_analysis": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "merged_not_resolved": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "stale_or_superseded": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "closed_verified_resolved": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "closed_coverage_lost_unverified": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reopened_regression": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "partial_operation_unresolved": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "receipts_inspected",
+        "duplicates_deduplicated",
+        "actionable_records",
+        "no_write_back_actions",
+        "pending_creator_review",
+        "merged_awaiting_analysis",
+        "merged_not_resolved",
+        "stale_or_superseded",
+        "closed_verified_resolved",
+        "closed_coverage_lost_unverified",
+        "reopened_regression",
+        "partial_operation_unresolved"
+      ],
+      "additionalProperties": false
+    },
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "record_id": {
+            "type": "string",
+            "pattern": "^CLV-[0-9A-F]{12}$"
+          },
+          "source_receipt_run_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source_receipt_disposition": {
+            "type": "string",
+            "enum": [
+              "WRITE_BACK_DISABLED",
+              "NO_ELIGIBLE_PROPOSALS",
+              "PROPOSAL_STALE",
+              "POLICY_REJECTED",
+              "VERIFICATION_FAILED",
+              "CREDENTIAL_UNAVAILABLE",
+              "DUPLICATE_PR_EXISTS",
+              "GLOBAL_OPEN_PR_LIMIT_REACHED",
+              "DRAFT_PR_CREATED",
+              "PARTIAL_OPERATION_REQUIRES_REVIEW"
+            ]
+          },
+          "receipt_provenance": {
+            "type": "object",
+            "properties": {
+              "source_kind": {
+                "type": "string",
+                "enum": [
+                  "GITHUB_ACTIONS_RETAINED_ARTIFACT",
+                  "LOCAL_FILE",
+                  "SYNTHETIC_FIXTURE"
+                ]
+              },
+              "workflow_run_id": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "workflow_path": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "workflow_head_branch": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "workflow_head_sha": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "artifact_id": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "artifact_name": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "artifact_kind": {
+                "type": "string",
+                "enum": [
+                  "EXECUTION_RECEIPT",
+                  "VERIFY_RECEIPT",
+                  "UNKNOWN"
+                ]
+              },
+              "receipt_sha256": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "semantic_digest_verified": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "source_kind",
+              "workflow_run_id",
+              "workflow_path",
+              "workflow_head_branch",
+              "workflow_head_sha",
+              "artifact_id",
+              "artifact_name",
+              "artifact_kind",
+              "receipt_sha256",
+              "semantic_digest_verified"
+            ],
+            "additionalProperties": false
+          },
+          "issue_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^ISS-[0-9A-F]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposal_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^PCH-[0-9A-F]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "semantic_correction_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "plan_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target_repository": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target_path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "field_locator": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "branch_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "commit_sha": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pr_number": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pr_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blocking_pr_number": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pr_authentic_bot_owned": {
+            "type": "boolean"
+          },
+          "merged_commit_sha": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "merge_commit_included_in_analyzed_production": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "lineage_verified": {
+            "type": "boolean"
+          },
+          "target_field_invariant_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "EXECUTED_PASS",
+                  "EXECUTED_FAIL",
+                  "SKIPPED",
+                  "UNSUPPORTED_INPUT",
+                  "MISSING_OPERAND",
+                  "EXTRACTION_FAILURE",
+                  "RULE_RETIRED",
+                  "APPLICABILITY_CHANGED"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prior_verified_resolution_present": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "NO_WRITE_BACK_ACTIONS_TO_RECONCILE",
+              "PENDING_CREATOR_REVIEW",
+              "MERGED_AWAITING_ANALYSIS",
+              "MERGED_NOT_RESOLVED",
+              "STALE_OR_SUPERSEDED",
+              "CLOSED_VERIFIED_RESOLVED",
+              "CLOSED_COVERAGE_LOST_UNVERIFIED",
+              "REOPENED_REGRESSION",
+              "PARTIAL_OPERATION_UNRESOLVED"
+            ]
+          },
+          "lifecycle_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "NEW",
+                  "PERSISTENT",
+                  "CHANGED",
+                  "RESOLVED_VERIFIED",
+                  "COVERAGE_LOST",
+                  "RECLASSIFIED",
+                  "REOPENED",
+                  "BASELINE_UNAVAILABLE"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lifecycle_transition_basis": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "UNCHANGED_SNAPSHOT",
+                  "UNRELATED_SOURCE_CHANGE",
+                  "NEW_ISSUE_DETECTED",
+                  "CONFLICTING_VALUES_CHANGED",
+                  "CLASSIFICATION_CHANGED",
+                  "RULE_BEHAVIOR_CHANGE",
+                  "SOURCE_CORRECTION_VERIFIED",
+                  "SOURCE_DELETED",
+                  "DOCUMENT_RELOCATION_VERIFIED",
+                  "AMBIGUOUS_RELOCATION",
+                  "ENTITY_RECLASSIFICATION",
+                  "UNSUPPORTED_SOURCE_FORMAT",
+                  "EXTRACTION_FAILURE",
+                  "RULE_RETIRED",
+                  "EVIDENCE_INACCESSIBLE",
+                  "RE_EVALUATION_UNVERIFIED",
+                  "REOPENED_AFTER_VERIFIED_RESOLUTION",
+                  "BASELINE_MISSING_OR_INVALID"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "current_patch_proposal_still_present": {
+            "type": "boolean"
+          },
+          "verified_resolution_proven": {
+            "type": "boolean"
+          },
+          "explanation": {
+            "type": "string",
+            "minLength": 1
+          },
+          "recommended_human_action": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "record_id",
+          "source_receipt_run_id",
+          "source_receipt_disposition",
+          "receipt_provenance",
+          "issue_id",
+          "proposal_id",
+          "semantic_correction_id",
+          "plan_digest",
+          "target_repository",
+          "target_path",
+          "field_locator",
+          "branch_name",
+          "commit_sha",
+          "pr_number",
+          "pr_url",
+          "blocking_pr_number",
+          "pr_authentic_bot_owned",
+          "merged_commit_sha",
+          "merge_commit_included_in_analyzed_production",
+          "lineage_verified",
+          "target_field_invariant_status",
+          "prior_verified_resolution_present",
+          "status",
+          "lifecycle_state",
+          "lifecycle_transition_basis",
+          "current_patch_proposal_still_present",
+          "verified_resolution_proven",
+          "explanation",
+          "recommended_human_action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "limitations": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "semantic_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "required": [
+    "schema_version",
+    "policy_version",
+    "reconciliation_mode",
+    "generated_at",
+    "sources",
+    "receipt_history",
+    "boundary",
+    "overall_status",
+    "summary",
+    "records",
+    "limitations",
+    "semantic_digest"
+  ],
+  "additionalProperties": false
+}
