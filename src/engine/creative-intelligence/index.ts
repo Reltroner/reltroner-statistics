@@ -281,6 +281,37 @@ export {
   type SimulatedRoundTripCheckResult,
 } from './patch-generator.ts';
 export {
+  buildBotBranchName,
+  computeSemanticCorrectionId,
+  evaluateWriteBackActivation,
+  executeControlledWriteBack,
+  parseBotPrMetadata,
+  renderWriteBackReceiptMarkdown,
+  type ExecuteControlledWriteBackInput,
+  type PublishedArtifactProvenanceInput,
+  type WriteBackTrustedWorkflowContext,
+} from './write-back.ts';
+export {
+  AUTHORIZED_STUDIO_PROFILE_PATH_RE,
+  BOT_BRANCH_NAME_RE,
+  WRITE_BACK_ACTIVATION_VARIABLE,
+  WRITE_BACK_DISPOSITIONS,
+  WRITE_BACK_GOVERNANCE_POLICY,
+  WRITE_BACK_POLICY_VERSION,
+  WRITE_BACK_RECEIPT_SCHEMA,
+  WriteBackGitHubApiError,
+  type CommitSingleFileParams,
+  type CreateDraftPrParams,
+  type ExistingPullRequestSummary,
+  type WriteBackActivationStatus,
+  type WriteBackDisposition,
+  type WriteBackExecutionPlan,
+  type WriteBackExecutionReceipt,
+  type WriteBackGitHubAdapter,
+  type WriteBackProvenanceRecord,
+  type WriteBackRemoteActionRecord,
+} from '../../domain/write-back.ts';
+export {
   SOURCE_DEFINED_GENERATED_FIELD_RULES,
   resolveSourceDefinedGeneratedRule,
   type SourceDefinedGeneratedFieldRule,
