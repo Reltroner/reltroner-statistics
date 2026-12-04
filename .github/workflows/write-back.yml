@@ -11,6 +11,10 @@ name: Controlled source write-back (Phase E.2 — default disabled)
 #  - Authorized target: Reltroner/reltroner-studio generated country profile fields ONLY (draft PR, max 1/run, never main push, never auto-merge).
 
 on:
+  schedule:
+    # RS-WB-GOV-001 WB-G06 bounded daily read-only check. Remains completely disabled and
+    # incapable of source writes while STATISTICS_WRITE_BACK_ENABLED is unset or != 'true'.
+    - cron: '30 3 * * *'
   workflow_dispatch:
     inputs:
       dry_run_only:
@@ -35,6 +39,7 @@ jobs:
       disposition: ${{ steps.wb_verify.outputs.disposition }}
       should_submit: ${{ steps.wb_verify.outputs.should_submit }}
       plan_id: ${{ steps.wb_verify.outputs.plan_id }}
+      plan_digest: ${{ steps.wb_verify.outputs.plan_digest }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -70,6 +75,7 @@ jobs:
       github.ref == 'refs/heads/main'
       && vars.STATISTICS_WRITE_BACK_ENABLED == 'true'
       && needs.verify.outputs.should_submit == 'true'
+      && needs.verify.outputs.plan_digest != ''
       && inputs.dry_run_only != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -97,12 +103,14 @@ jobs:
         env:
           STATISTICS_WRITE_BACK_ENABLED: ${{ vars.STATISTICS_WRITE_BACK_ENABLED }}
           SITE_URL: ${{ vars.SITE_URL || 'https://statistics.reltroner.com' }}
+          WRITE_BACK_ENVIRONMENT_NAME: statistics-write-back
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           STUDIO_WRITE_BACK_TOKEN: ${{ secrets.STUDIO_WRITE_BACK_TOKEN }}
         shell: bash
         run: |
           node scripts/run-write-back.ts \
             --mode execute \
+            --expected-plan-digest "${{ needs.verify.outputs.plan_digest }}" \
             --out-dir diagnostics/write-back \
             --step-summary "$GITHUB_STEP_SUMMARY"
       - name: Upload sanitized write-back execution receipt (non-deployable)

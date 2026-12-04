@@ -29,18 +29,27 @@ import { SHA_RE } from '../../domain/source.ts';
 import {
   AUTHORIZED_STUDIO_PROFILE_PATH_RE,
   WRITE_BACK_ACTIVATION_VARIABLE,
+  WRITE_BACK_ENVIRONMENT_NAME,
   WRITE_BACK_GOVERNANCE_POLICY,
   WRITE_BACK_POLICY_VERSION,
   WRITE_BACK_RECEIPT_SCHEMA,
+  WRITE_BACK_TRUSTED_WORKFLOW_PATH,
   WriteBackGitHubApiError,
+  validateGitHubAppTokenGrant,
   type ExistingPullRequestSummary,
   type WriteBackActivationStatus,
   type WriteBackDisposition,
   type WriteBackExecutionPlan,
   type WriteBackExecutionReceipt,
   type WriteBackGitHubAdapter,
+  type WriteBackGovernanceEnvironmentEvidence,
+  type WriteBackGovernancePreflightReport,
+  type WriteBackPreflightCheckId,
+  type WriteBackPreflightCheckRecord,
   type WriteBackProvenanceRecord,
   type WriteBackRemoteActionRecord,
+  type WriteBackTokenGrant,
+  type WriteBackTokenProvider,
 } from '../../domain/write-back.ts';
 import { canonicalJson, codeUnitCompare } from '../canonical.ts';
 import { compareSources, type SourceSnapshot } from '../comparator.ts';
@@ -100,9 +109,17 @@ export interface ExecuteControlledWriteBackInput {
     graph: KnowledgeGraph;
     lifecycle: FindingLifecycleArtifact | null;
   } | null;
+  /** Exact approved execution plan digest from credential-free Phase C/verify step (Phase D binding). */
+  expected_plan_digest?: string | null;
+  /** Independently observed read-only governance posture supplied to the 15-point fail-closed preflight (Phase E). */
+  governance_evidence?: WriteBackGovernanceEnvironmentEvidence | null;
+  /** Short-lived repository-scoped GitHub App token provider (Phase F; NEVER invoked on disabled/empty/blocked paths). */
+  token_provider?: WriteBackTokenProvider | null;
+  /** Optional adapter factory invoked with the verified short-lived token grant (Phase F -> G). */
+  adapter_factory?: ((grant: WriteBackTokenGrant) => WriteBackGitHubAdapter) | null;
   /** Privileged adapter; null when credential is absent or running in verify-only mode. */
   write_adapter: WriteBackGitHubAdapter | null;
-  /** When true, stops after verification without invoking any privileged write API calls. */
+  /** When true, stops after verification without invoking any privileged token acquisition or write API calls. */
   verify_only?: boolean;
 }
 
@@ -184,6 +201,7 @@ export function buildBotBranchName(issueId: string, semanticCorrectionId: string
 }
 
 interface ParsedBotPrMetadata {
+  plan_digest: string | null;
   semantic_correction_id: string | null;
   issue_id: string | null;
   evidence_revision: string | null;
@@ -203,6 +221,7 @@ export function parseBotPrMetadata(prBody: string): ParsedBotPrMetadata | null {
     const obj = JSON.parse(m[1]!) as Record<string, unknown>;
     const strOrNull = (k: string) => (typeof obj[k] === 'string' ? (obj[k] as string) : null);
     return {
+      plan_digest: strOrNull('plan_digest'),
       semantic_correction_id: strOrNull('semantic_correction_id'),
       issue_id: strOrNull('issue_id'),
       evidence_revision: strOrNull('evidence_revision'),
@@ -215,6 +234,258 @@ export function parseBotPrMetadata(prBody: string): ParsedBotPrMetadata | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Deterministic SHA-256 execution-plan digest binding credential-free verification (Phase C)
+ * to separately authorized draft-PR submission (Phase D/G).
+ */
+export function computeWriteBackPlanDigest(
+  planCore: Omit<WriteBackExecutionPlan, 'plan_digest' | 'pr_body'>,
+): string {
+  return sha256Hex(canonicalJson(planCore));
+}
+
+/**
+ * Authentic bot-ownership predicate (RS-WB-GOV-001 WB-G07).
+ * Never treats branch-name prefix or mutable PR body metadata alone as proof of bot ownership.
+ */
+export function isAuthenticBotOwnedPr(
+  pr: ExistingPullRequestSummary,
+  expectedBotActorLogin: string | null,
+): boolean {
+  if (!pr.head_ref.startsWith(WRITE_BACK_GOVERNANCE_POLICY.bot_branch_prefix)) return false;
+  if (pr.base_ref !== WRITE_BACK_GOVERNANCE_POLICY.authorized_base_branch) return false;
+  if (pr.author_type !== 'Bot') return false;
+  if (pr.head_repo_full_name !== WRITE_BACK_GOVERNANCE_POLICY.authorized_repository) return false;
+  if (!pr.author_login || !pr.author_login.endsWith('[bot]')) return false;
+  if (expectedBotActorLogin && pr.author_login !== expectedBotActorLogin) return false;
+  return true;
+}
+
+const ALLOWED_WRITE_BACK_EVENTS = new Set(['workflow_dispatch', 'schedule', 'push']);
+
+/**
+ * Mandatory 15-point fail-closed RS-WB-GOV-001 §4 governance preflight.
+ * Any missing or unverifiable condition MUST prohibit privileged execution; configuration
+ * presence alone is never promoted to PASS.
+ */
+export function evaluateWriteBackGovernancePreflight(params: {
+  activation: WriteBackActivationStatus;
+  workflow: WriteBackTrustedWorkflowContext;
+  provenance: WriteBackProvenanceRecord;
+  plan: WriteBackExecutionPlan;
+  expected_plan_digest?: string | null;
+  governance_evidence?: WriteBackGovernanceEnvironmentEvidence | null;
+  token_grant?: WriteBackTokenGrant | null;
+  executed_at: string;
+  verify_only?: boolean;
+}): WriteBackGovernancePreflightReport {
+  const { activation, workflow, provenance, plan, governance_evidence: env, token_grant: grant } = params;
+  const checks: WriteBackPreflightCheckRecord[] = [];
+  const add = (id: WriteBackPreflightCheckId, status: WriteBackPreflightCheckRecord['status'], detail: string) => {
+    checks.push({ id, status, detail: sanitizeDiagnosticText(detail, 400) });
+  };
+
+  // 1. Approved repository identity
+  const repoOk = plan.target_repository === WRITE_BACK_GOVERNANCE_POLICY.authorized_repository
+    && AUTHORIZED_STUDIO_PROFILE_PATH_RE.test(plan.target_path)
+    && !plan.target_path.includes('..');
+  add(
+    'approved_repository_identity',
+    repoOk ? 'PASS' : 'FAIL',
+    repoOk
+      ? `Target ${plan.target_repository}:${plan.target_path} is within WB-G01 allowlist.`
+      : `Target ${plan.target_repository}:${plan.target_path} violates WB-G01 scope.`,
+  );
+
+  // 2. Approved generated-field rule
+  const ruleOk = (SUPPORTED_PATCH_RULE_IDS as readonly string[]).includes(plan.patch_rule_id);
+  add(
+    'approved_generated_field_rule',
+    ruleOk ? 'PASS' : 'FAIL',
+    ruleOk
+      ? `Rule ${plan.patch_rule_id} is in WB-G02 approved generated-field allowlist.`
+      : `Rule ${plan.patch_rule_id} is outside WB-G02 allowlist.`,
+  );
+
+  // 3. Trusted Statistics main and workflow identity
+  const dispatchIssue = hasUntrustedDispatchInstructions(workflow.event_payload);
+  if (
+    workflow.git_ref !== 'refs/heads/main'
+    || !ALLOWED_WRITE_BACK_EVENTS.has(workflow.event_name)
+    || dispatchIssue !== null
+    || !workflow.trusted_statistics_main_sha
+    || !SHA_RE.test(workflow.trusted_statistics_main_sha)
+  ) {
+    add('trusted_statistics_main_and_workflow', 'FAIL', `Untrusted ref/event/payload (${workflow.git_ref}, ${workflow.event_name}).`);
+  } else if (env?.workflow_path && env.workflow_path !== WRITE_BACK_TRUSTED_WORKFLOW_PATH) {
+    add('trusted_statistics_main_and_workflow', 'FAIL', `Workflow path "${env.workflow_path}" does not match trusted "${WRITE_BACK_TRUSTED_WORKFLOW_PATH}".`);
+  } else if (!env?.workflow_path) {
+    add('trusted_statistics_main_and_workflow', 'UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE', 'Trusted workflow path identity was not independently provided at runtime.');
+  } else {
+    add('trusted_statistics_main_and_workflow', 'PASS', `Trusted refs/heads/main (${workflow.trusted_statistics_main_sha.slice(0, 12)}) via ${env.workflow_path} (${workflow.event_name}).`);
+  }
+
+  // 4. Actual verified production deployment
+  const deployOk = workflow.artifact_source === 'VERIFIED_MAIN_PRODUCTION'
+    && !!workflow.trusted_statistics_main_sha
+    && SHA_RE.test(workflow.trusted_statistics_main_sha)
+    && !!workflow.published_statistics_commit_sha
+    && SHA_RE.test(workflow.published_statistics_commit_sha)
+    && workflow.trusted_statistics_main_sha === workflow.published_statistics_commit_sha;
+  add(
+    'actual_verified_production_deployment',
+    deployOk ? 'PASS' : 'FAIL',
+    deployOk
+      ? `Live deployment commit matches trusted Statistics main (${workflow.published_statistics_commit_sha!.slice(0, 12)}).`
+      : 'Published production deployment commit does not match trusted Statistics main.',
+  );
+
+  // 5. Verified artifact provenance
+  const provOk = provenance.artifact_provenance_verified
+    && !!provenance.manifest_sha256
+    && /^[0-9a-f]{64}$/.test(provenance.manifest_sha256)
+    && !!provenance.patch_proposals_digest
+    && /^[0-9a-f]{64}$/.test(provenance.patch_proposals_digest);
+  add(
+    'verified_artifact_provenance',
+    provOk ? 'PASS' : 'FAIL',
+    provOk
+      ? `Manifest (${provenance.manifest_sha256!.slice(0, 12)}) and patch-proposals semantic digest verified.`
+      : 'Published manifest or patch-proposals provenance verification did not pass.',
+  );
+
+  // 6. Current Studio main identity
+  const studioOk = !!provenance.current_studio_main_sha
+    && SHA_RE.test(provenance.current_studio_main_sha)
+    && provenance.current_studio_main_sha === plan.expected_base_commit_sha;
+  add(
+    'current_studio_main_identity',
+    studioOk ? 'PASS' : 'FAIL',
+    studioOk
+      ? `Current Studio main matches plan base commit (${plan.expected_base_commit_sha.slice(0, 12)}).`
+      : 'Current Studio main SHA does not match execution plan base commit.',
+  );
+
+  // 7. Current Remodeling generator identity
+  const remodOk = plan.generator_contract.compatible === true
+    && !!provenance.current_remodeling_main_sha
+    && SHA_RE.test(provenance.current_remodeling_main_sha)
+    && (
+      plan.generator_contract.owner_repository !== 'Reltroner/reltroner-studio-remodeling'
+      || plan.generator_contract.owner_commit_sha === provenance.current_remodeling_main_sha
+    );
+  add(
+    'current_remodeling_generator_identity',
+    remodOk ? 'PASS' : 'FAIL',
+    remodOk
+      ? `Verified Remodeling generator contract (${plan.generator_contract.generator_blob_sha.slice(0, 12)}) at ${provenance.current_remodeling_main_sha!.slice(0, 12)}.`
+      : 'Remodeling generator identity or compatibility verification failed.',
+  );
+
+  // 8. Effective Studio main protection
+  if (env?.studio_main_protected === false || env?.studio_direct_push_blocked === false || env?.studio_force_push_blocked === false) {
+    add('effective_studio_main_protection', 'FAIL', 'Studio main lacks effective branch/ruleset protection against direct pushes or force-pushes (WB-G04).');
+  } else if (env?.studio_main_protected === true && env?.studio_direct_push_blocked === true && env?.studio_force_push_blocked === true) {
+    add('effective_studio_main_protection', 'PASS', 'Effective Studio main protection (direct push & force-push blocked) verified.');
+  } else {
+    add('effective_studio_main_protection', 'UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE', 'Effective Studio main protection cannot be independently verified at runtime; owner governance verification required before activation.');
+  }
+
+  // 9. Effective trusted-workflow protection
+  if (env?.statistics_main_protected === false || env?.workflow_isolated_from_pr === false) {
+    add('effective_trusted_workflow_protection', 'FAIL', 'Statistics main or trusted write-back workflow lacks required PR-isolation protection (WB-G04).');
+  } else if (env?.statistics_main_protected === true && env?.workflow_isolated_from_pr === true) {
+    add('effective_trusted_workflow_protection', 'PASS', 'Statistics main protection and PR workflow isolation verified.');
+  } else {
+    add('effective_trusted_workflow_protection', 'UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE', 'Statistics main / trusted-workflow protection cannot be independently verified at runtime; owner governance verification required.');
+  }
+
+  // 10. Approved protected environment
+  if (env?.environment_name && env.environment_name !== WRITE_BACK_ENVIRONMENT_NAME) {
+    add('approved_protected_environment', 'FAIL', `Environment "${env.environment_name}" does not match approved "${WRITE_BACK_ENVIRONMENT_NAME}" (WB-G05).`);
+  } else if (env?.environment_verified === false) {
+    add('approved_protected_environment', 'FAIL', `Protected environment "${WRITE_BACK_ENVIRONMENT_NAME}" verification failed.`);
+  } else if (env?.environment_name === WRITE_BACK_ENVIRONMENT_NAME && env?.environment_verified === true) {
+    add('approved_protected_environment', 'PASS', `Approved protected environment "${WRITE_BACK_ENVIRONMENT_NAME}" verified.`);
+  } else {
+    add('approved_protected_environment', 'UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE', `Protected environment "${WRITE_BACK_ENVIRONMENT_NAME}" presence/protection is unverified (configuration name alone is insufficient).`);
+  }
+
+  // 11. Approved GitHub App installation identity & 12. Repository-limited token scope
+  if (!env?.approved_app_id || !env?.approved_installation_id) {
+    add('approved_github_app_installation_identity', 'UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE', 'Owner-approved GitHub App ID and installation ID are not configured/verified (WB-G03).');
+    add('repository_limited_token_scope', 'UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE', 'Repository-limited installation token scope cannot be verified without an approved GitHub App grant.');
+  } else if (!grant) {
+    add('approved_github_app_installation_identity', 'UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE', 'Short-lived GitHub App installation token grant has not been acquired and verified yet.');
+    add('repository_limited_token_scope', 'UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE', 'Installation token repository/permission scope has not been verified yet.');
+  } else {
+    const grantRes = validateGitHubAppTokenGrant(grant, env, params.executed_at);
+    if (grantRes.ok) {
+      add('approved_github_app_installation_identity', 'PASS', `Verified GitHub App ${grant.app_slug} (app=${grant.app_id}, installation=${grant.installation_id}, actor=${grant.bot_actor_login}).`);
+      add('repository_limited_token_scope', 'PASS', `Verified single-repository token scoped strictly to ${WRITE_BACK_GOVERNANCE_POLICY.authorized_repository} with exact minimum permissions.`);
+    } else if (grantRes.check === 'approved_github_app_installation_identity') {
+      add('approved_github_app_installation_identity', 'FAIL', grantRes.detail);
+      add('repository_limited_token_scope', 'UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE', 'Deferred because GitHub App installation identity check failed.');
+    } else {
+      add('approved_github_app_installation_identity', 'PASS', `Verified GitHub App ${grant.app_slug} (app=${grant.app_id}, installation=${grant.installation_id}).`);
+      add('repository_limited_token_scope', 'FAIL', grantRes.detail);
+    }
+  }
+
+  // 13. Absence of bot bypass permissions
+  if (env?.bot_can_bypass_main_protection === true) {
+    add('absence_of_bot_bypass_permissions', 'FAIL', 'GitHub App / bot actor has bypass permission on protected main branch; prohibited by WB-G04.');
+  } else if (env?.bot_can_bypass_main_protection === false) {
+    add('absence_of_bot_bypass_permissions', 'PASS', 'Confirmed zero bot bypass permissions on Studio main.');
+  } else {
+    add('absence_of_bot_bypass_permissions', 'UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE', 'Absence of bot bypass permission on Studio main could not be independently verified at runtime.');
+  }
+
+  // 14. Exact approved execution-plan digest
+  if (params.expected_plan_digest !== undefined && params.expected_plan_digest !== null && params.expected_plan_digest !== '') {
+    const digestOk = /^[0-9a-f]{64}$/.test(params.expected_plan_digest) && params.expected_plan_digest === plan.plan_digest;
+    add(
+      'exact_approved_execution_plan_digest',
+      digestOk ? 'PASS' : 'FAIL',
+      digestOk
+        ? `Regenerated plan_digest (${plan.plan_digest.slice(0, 16)}) matches exact approved plan_digest.`
+        : `Regenerated plan_digest (${plan.plan_digest.slice(0, 16)}) disagrees with expected_plan_digest (${params.expected_plan_digest.slice(0, 16)}).`,
+    );
+  } else if (params.verify_only) {
+    add('exact_approved_execution_plan_digest', 'PASS', `Canonical plan_digest (${plan.plan_digest.slice(0, 16)}) computed in verify-only phase for privileged binding.`);
+  } else {
+    add('exact_approved_execution_plan_digest', 'UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE', 'Missing expected_plan_digest binding from credential-free verification phase (WB-G05).');
+  }
+
+  // 15. Current activation and execution limits
+  const globalCapValid = env?.max_open_bot_prs_global === undefined
+    || env?.max_open_bot_prs_global === null
+    || (Number.isInteger(env.max_open_bot_prs_global) && env.max_open_bot_prs_global >= 1);
+  const limitsOk = activation.enabled === true
+    && activation.auto_publish_var_ignored === true
+    && WRITE_BACK_GOVERNANCE_POLICY.max_prs_per_run === 1
+    && plan.draft === true
+    && plan.auto_merge === false
+    && plan.direct_main_write === false
+    && globalCapValid;
+  add(
+    'current_activation_and_execution_limits',
+    limitsOk ? 'PASS' : 'FAIL',
+    limitsOk
+      ? 'Independent activation=true, max_prs_per_run=1, draft_only=true, auto_merge=false, direct_main_write=false.'
+      : 'Activation gate or execution limit invariants are violated.',
+  );
+
+  const blocking_check_ids = checks.filter((c) => c.status !== 'PASS').map((c) => c.id);
+  const unverifiable_check_ids = checks.filter((c) => c.status === 'UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE').map((c) => c.id);
+  return {
+    all_required_passed: blocking_check_ids.length === 0,
+    blocking_check_ids,
+    unverifiable_check_ids,
+    checks,
+  };
 }
 
 const FORBIDDEN_DISPATCH_KEYS = new Set([
@@ -292,14 +563,16 @@ async function computeExactReplacementBytes(
 
 function buildDraftPrBody(plan: {
   proposal: PatchProposal;
+  plan_digest: string;
   semantic_correction_id: string;
   trusted_statistics_main_sha: string;
   remodeling_commit_sha: string;
   replacement_bytes_sha256: string;
 }): string {
-  const { proposal, semantic_correction_id, trusted_statistics_main_sha, remodeling_commit_sha, replacement_bytes_sha256 } = plan;
+  const { proposal, plan_digest, semantic_correction_id, trusted_statistics_main_sha, remodeling_commit_sha, replacement_bytes_sha256 } = plan;
   const metaJson = canonicalJson({
     policy_version: WRITE_BACK_POLICY_VERSION,
+    plan_digest,
     proposal_id: proposal.proposal_id,
     issue_id: proposal.issue_id,
     evidence_revision: proposal.evidence_revision,
@@ -437,6 +710,8 @@ function finalizeReceipt(params: {
   disposition: WriteBackDisposition;
   activation: WriteBackActivationStatus;
   provenance: WriteBackProvenanceRecord;
+  governance_preflight?: WriteBackGovernancePreflightReport | null;
+  token_provider_invoked?: boolean;
   plan?: WriteBackExecutionPlan | null;
   candidate?: {
     proposal_id: string | null;
@@ -481,6 +756,9 @@ function finalizeReceipt(params: {
     disposition: params.disposition,
     activation: params.activation,
     provenance: params.provenance,
+    ...(params.governance_preflight ? { governance_preflight: params.governance_preflight } : {}),
+    plan_digest: params.plan?.plan_digest ?? null,
+    token_provider_invoked: params.token_provider_invoked ?? false,
     evaluated_proposal_id: params.plan?.proposal_id ?? params.candidate?.proposal_id ?? null,
     issue_id: params.plan?.issue_id ?? params.candidate?.issue_id ?? null,
     evidence_revision: params.plan?.evidence_revision ?? params.candidate?.evidence_revision ?? null,
@@ -505,13 +783,19 @@ function finalizeReceipt(params: {
   };
 }
 
+type BotPrMatchResult =
+  | { kind: 'AUTHENTIC_BOT_PR'; pr: ExistingPullRequestSummary; status: 'OPEN_CURRENT' | 'OPEN_STALE' }
+  | { kind: 'NON_BOT_BRANCH_COLLISION'; pr: ExistingPullRequestSummary }
+  | null;
+
 function findMatchingBotPr(
   openPrs: ExistingPullRequestSummary[],
   plan: WriteBackExecutionPlan,
-): { pr: ExistingPullRequestSummary; status: 'OPEN_CURRENT' | 'OPEN_STALE' } | null {
+  expectedBotActorLogin: string | null,
+): BotPrMatchResult {
+  // First pass: check genuine bot-owned PRs only (WB-G07: never trust branch prefix or mutable PR body alone!)
   for (const pr of openPrs) {
-    // Strictly ignore unrelated owner branches & PRs!
-    if (!pr.head_ref.startsWith(WRITE_BACK_GOVERNANCE_POLICY.bot_branch_prefix)) continue;
+    if (!isAuthenticBotOwnedPr(pr, expectedBotActorLogin)) continue;
     const meta = parseBotPrMetadata(pr.body);
     const sameSemanticId = meta?.semantic_correction_id === plan.semantic_correction_id;
     const sameBranch = pr.head_ref === plan.bot_branch_name;
@@ -526,7 +810,18 @@ function findMatchingBotPr(
       meta?.expected_base_commit_sha === plan.expected_base_commit_sha
       && meta?.expected_original_blob_sha === plan.expected_original_blob_sha
       && meta?.expected_patched_blob_sha === plan.expected_patched_blob_sha;
-    return { pr, status: isCurrent ? 'OPEN_CURRENT' : 'OPEN_STALE' };
+    return { kind: 'AUTHENTIC_BOT_PR', pr, status: isCurrent ? 'OPEN_CURRENT' : 'OPEN_STALE' };
+  }
+  // Second pass: detect if an unverified / human PR in the authorized repo occupies the exact target bot branch name
+  // so we never collide with or treat a non-bot PR as bot-owned.
+  for (const pr of openPrs) {
+    if (
+      pr.head_repo_full_name === WRITE_BACK_GOVERNANCE_POLICY.authorized_repository
+      && pr.head_ref === plan.bot_branch_name
+      && !isAuthenticBotOwnedPr(pr, expectedBotActorLogin)
+    ) {
+      return { kind: 'NON_BOT_BRANCH_COLLISION', pr };
+    }
   }
   return null;
 }
@@ -932,7 +1227,8 @@ export async function executeControlledWriteBack(
   const botBranchName = buildBotBranchName(regenMatch.issue_id, semanticCorrectionId);
   const planId = `WBP-${sha256Hex(`${regenMatch.proposal_id}|${semanticCorrectionId}|${production.identity.commit_sha}`).slice(0, 12).toUpperCase()}`;
 
-  const executionPlan: WriteBackExecutionPlan = {
+  // Phase C: Canonical execution-plan construction with deterministic plan_digest
+  const planCore: Omit<WriteBackExecutionPlan, 'plan_digest' | 'pr_body'> = {
     plan_id: planId,
     proposal_id: regenMatch.proposal_id,
     issue_id: regenMatch.issue_id,
@@ -954,21 +1250,57 @@ export async function executeControlledWriteBack(
     bot_branch_name: botBranchName,
     commit_message: `fix(generated-canon): update derived field in ${regenMatch.target_path} (${regenMatch.proposal_id})`,
     pr_title: `[Draft] Generated field sync (${regenMatch.patch_rule_id}): ${regenMatch.target_path} (${regenMatch.original_value.raw_text} -> ${regenMatch.replacement_value.raw_text})`,
-    pr_body: buildDraftPrBody({
-      proposal: regenMatch,
-      semantic_correction_id: semanticCorrectionId,
-      trusted_statistics_main_sha: input.workflow.trusted_statistics_main_sha,
-      remodeling_commit_sha: remodeling.identity.commit_sha,
-      replacement_bytes_sha256: replacementBytesSha256,
-    }),
     draft: true,
     auto_merge: false,
     direct_main_write: false,
     required_post_change_verification: [...regenMatch.validation_plan],
   };
+  const planDigest = computeWriteBackPlanDigest(planCore);
+  const executionPlan: WriteBackExecutionPlan = {
+    ...planCore,
+    plan_digest: planDigest,
+    pr_body: buildDraftPrBody({
+      proposal: regenMatch,
+      plan_digest: planDigest,
+      semantic_correction_id: semanticCorrectionId,
+      trusted_statistics_main_sha: input.workflow.trusted_statistics_main_sha,
+      remodeling_commit_sha: remodeling.identity.commit_sha,
+      replacement_bytes_sha256: replacementBytesSha256,
+    }),
+  };
 
-  // If verify_only mode requested, stop strictly before any privileged credential use!
+  // Phase D & E: Exact plan-digest verification and fail-closed 15-point governance preflight BEFORE credential acquisition!
+  const preCredentialPreflight = evaluateWriteBackGovernancePreflight({
+    activation,
+    workflow: input.workflow,
+    provenance,
+    plan: executionPlan,
+    expected_plan_digest: input.expected_plan_digest,
+    governance_evidence: input.governance_evidence,
+    token_grant: null,
+    executed_at: input.executed_at,
+    verify_only: input.verify_only,
+  });
+
+  // If verify_only mode requested, stop strictly before Phase F (ZERO token acquisition or privileged writes)!
   if (input.verify_only) {
+    const digestCheck = preCredentialPreflight.checks.find((c) => c.id === 'exact_approved_execution_plan_digest');
+    if (digestCheck?.status === 'FAIL') {
+      return {
+        plan: executionPlan,
+        receipt: finalizeReceipt({
+          run_id: input.run_id,
+          executed_at: input.executed_at,
+          disposition: 'VERIFICATION_FAILED',
+          activation,
+          provenance,
+          governance_preflight: preCredentialPreflight,
+          token_provider_invoked: false,
+          plan: executionPlan,
+          reason: digestCheck.detail,
+        }),
+      };
+    }
     return {
       plan: executionPlan,
       receipt: finalizeReceipt({
@@ -977,14 +1309,118 @@ export async function executeControlledWriteBack(
         disposition: 'CREDENTIAL_UNAVAILABLE',
         activation,
         provenance,
+        governance_preflight: preCredentialPreflight,
+        token_provider_invoked: false,
         plan: executionPlan,
-        reason: 'Credential-free verification succeeded and produced a verified execution plan; privileged submission skipped in verify-only mode.',
+        reason: `Credential-free verification succeeded (plan_digest=${executionPlan.plan_digest.slice(0, 16)}); privileged token acquisition and submission skipped in verify-only mode.`,
       }),
     };
   }
 
-  // Gate 8: Privileged write credential availability check (§9, §16)
-  if (!input.write_adapter) {
+  // Phase D hard gate: mismatched expected_plan_digest rejects BEFORE Phase F credential acquisition!
+  const planDigestCheck = preCredentialPreflight.checks.find((c) => c.id === 'exact_approved_execution_plan_digest');
+  if (planDigestCheck?.status === 'FAIL') {
+    return {
+      plan: executionPlan,
+      receipt: finalizeReceipt({
+        run_id: input.run_id,
+        executed_at: input.executed_at,
+        disposition: 'VERIFICATION_FAILED',
+        activation,
+        provenance,
+        governance_preflight: preCredentialPreflight,
+        token_provider_invoked: false,
+        plan: executionPlan,
+        reason: planDigestCheck.detail,
+      }),
+    };
+  }
+
+  // Phase E hard gate: ALL 13 pre-credential governance checks (everything except post-mint App grant checks 11 & 12)
+  // MUST PASS before Phase F may even request a short-lived installation token!
+  const postMintOnlyIds = new Set<WriteBackPreflightCheckId>([
+    'approved_github_app_installation_identity',
+    'repository_limited_token_scope',
+  ]);
+  const preCredentialBlockers = preCredentialPreflight.checks.filter(
+    (c) => !postMintOnlyIds.has(c.id) && c.status !== 'PASS',
+  );
+  if (preCredentialBlockers.length > 0) {
+    return {
+      plan: executionPlan,
+      receipt: finalizeReceipt({
+        run_id: input.run_id,
+        executed_at: input.executed_at,
+        disposition: 'POLICY_REJECTED',
+        activation,
+        provenance,
+        governance_preflight: preCredentialPreflight,
+        token_provider_invoked: false,
+        plan: executionPlan,
+        reason: `Fail-closed RS-WB-GOV-001 governance preflight blocked privileged execution before token acquisition: ${preCredentialBlockers.map((c) => `${c.id}=${c.status}`).join(', ')}.`,
+      }),
+    };
+  }
+
+  // Phase F: Separately authorized short-lived GitHub App installation token acquisition (WB-G03)
+  if (!input.token_provider) {
+    if (!input.write_adapter) {
+      return {
+        plan: executionPlan,
+        receipt: finalizeReceipt({
+          run_id: input.run_id,
+          executed_at: input.executed_at,
+          disposition: 'CREDENTIAL_UNAVAILABLE',
+          activation,
+          provenance,
+          governance_preflight: preCredentialPreflight,
+          token_provider_invoked: false,
+          plan: executionPlan,
+          reason: 'Verified execution plan and pre-credential governance checks passed, but no least-privilege GitHub App token provider is provisioned; zero writes attempted.',
+        }),
+      };
+    }
+    return {
+      plan: executionPlan,
+      receipt: finalizeReceipt({
+        run_id: input.run_id,
+        executed_at: input.executed_at,
+        disposition: 'POLICY_REJECTED',
+        activation,
+        provenance,
+        governance_preflight: preCredentialPreflight,
+        token_provider_invoked: false,
+        plan: executionPlan,
+        reason: 'Refusing privileged write-back without a GitHub App token provider verifying installation identity and repository-limited token scope (WB-G03).',
+      }),
+    };
+  }
+
+  if (!input.governance_evidence?.approved_app_id || !input.governance_evidence?.approved_installation_id) {
+    return {
+      plan: executionPlan,
+      receipt: finalizeReceipt({
+        run_id: input.run_id,
+        executed_at: input.executed_at,
+        disposition: 'POLICY_REJECTED',
+        activation,
+        provenance,
+        governance_preflight: preCredentialPreflight,
+        token_provider_invoked: false,
+        plan: executionPlan,
+        reason: 'Owner-approved GitHub App ID and installation ID are not configured; refusing to request a privileged token (WB-G03).',
+      }),
+    };
+  }
+
+  let tokenGrant: WriteBackTokenGrant | null;
+  try {
+    tokenGrant = await input.token_provider.acquireInstallationToken({
+      target_repository: executionPlan.target_repository,
+      plan_digest: executionPlan.plan_digest,
+      run_id: input.run_id,
+    });
+  } catch (err) {
     return {
       plan: executionPlan,
       receipt: finalizeReceipt({
@@ -993,14 +1429,81 @@ export async function executeControlledWriteBack(
         disposition: 'CREDENTIAL_UNAVAILABLE',
         activation,
         provenance,
+        governance_preflight: preCredentialPreflight,
+        token_provider_invoked: true,
         plan: executionPlan,
-        reason: 'Verified execution plan is ready, but no least-privilege source write-back credential is provisioned; zero writes attempted.',
+        reason: `Short-lived GitHub App token acquisition failed: ${err instanceof Error ? err.message : String(err)}`,
       }),
     };
   }
-  const adapter = input.write_adapter;
 
-  // Gate 9: Idempotency — inspect open bot-owned draft PRs BEFORE creating any branch or PR (§14)
+  if (!tokenGrant) {
+    return {
+      plan: executionPlan,
+      receipt: finalizeReceipt({
+        run_id: input.run_id,
+        executed_at: input.executed_at,
+        disposition: 'CREDENTIAL_UNAVAILABLE',
+        activation,
+        provenance,
+        governance_preflight: preCredentialPreflight,
+        token_provider_invoked: true,
+        plan: executionPlan,
+        reason: 'GitHub App token provider returned no installation token; zero writes attempted.',
+      }),
+    };
+  }
+
+  // Finalize all 15 preflight checks with the acquired short-lived token grant (checks 11 & 12!)
+  const governancePreflight = evaluateWriteBackGovernancePreflight({
+    activation,
+    workflow: input.workflow,
+    provenance,
+    plan: executionPlan,
+    expected_plan_digest: input.expected_plan_digest,
+    governance_evidence: input.governance_evidence,
+    token_grant: tokenGrant,
+    executed_at: input.executed_at,
+    verify_only: false,
+  });
+
+  if (!governancePreflight.all_required_passed) {
+    return {
+      plan: executionPlan,
+      receipt: finalizeReceipt({
+        run_id: input.run_id,
+        executed_at: input.executed_at,
+        disposition: 'POLICY_REJECTED',
+        activation,
+        provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
+        plan: executionPlan,
+        reason: `Acquired GitHub App token failed RS-WB-GOV-001 scope/identity verification (${governancePreflight.blocking_check_ids.join(', ')}); zero source writes executed.`,
+      }),
+    };
+  }
+
+  const adapter = input.adapter_factory ? input.adapter_factory(tokenGrant) : input.write_adapter;
+  if (!adapter) {
+    return {
+      plan: executionPlan,
+      receipt: finalizeReceipt({
+        run_id: input.run_id,
+        executed_at: input.executed_at,
+        disposition: 'CREDENTIAL_UNAVAILABLE',
+        activation,
+        provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
+        plan: executionPlan,
+        reason: 'No privileged GitHub write adapter bound to verified installation token; zero writes attempted.',
+      }),
+    };
+  }
+  const verifiedBotActorLogin = tokenGrant.bot_actor_login;
+
+  // Phase G: Bounded draft PR submission — Gate 9: Idempotency & authentic bot ownership validation (WB-G07)
   let openPrs: ExistingPullRequestSummary[];
   try {
     openPrs = await adapter.listOpenPullRequests(executionPlan.target_repository);
@@ -1013,14 +1516,39 @@ export async function executeControlledWriteBack(
         disposition: 'VERIFICATION_FAILED',
         activation,
         provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
         plan: executionPlan,
         reason: `Failed to inspect existing open PRs on ${executionPlan.target_repository}: ${err instanceof Error ? err.message : String(err)}`,
       }),
     };
   }
 
-  const existingBotPr = findMatchingBotPr(openPrs, executionPlan);
-  if (existingBotPr) {
+  const existingMatch = findMatchingBotPr(openPrs, executionPlan, verifiedBotActorLogin);
+  if (existingMatch?.kind === 'NON_BOT_BRANCH_COLLISION') {
+    return {
+      plan: executionPlan,
+      receipt: finalizeReceipt({
+        run_id: input.run_id,
+        executed_at: input.executed_at,
+        disposition: 'PARTIAL_OPERATION_REQUIRES_REVIEW',
+        activation,
+        provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
+        plan: executionPlan,
+        remote_action: {
+          attempted: false,
+          branch_name: existingMatch.pr.head_ref,
+          existing_pr_number: existingMatch.pr.number,
+          existing_pr_url: existingMatch.pr.url,
+          reconciliation_performed: true,
+        },
+        reason: `Open PR #${existingMatch.pr.number} occupies ${existingMatch.pr.head_ref} but failed authentic bot-actor ownership verification (author=${existingMatch.pr.author_login || 'unknown'}, type=${existingMatch.pr.author_type || 'Unknown'}); refusing to trust branch prefix alone or collide with non-bot PR.`,
+      }),
+    };
+  }
+  if (existingMatch?.kind === 'AUTHENTIC_BOT_PR') {
     return {
       plan: executionPlan,
       receipt: finalizeReceipt({
@@ -1029,19 +1557,48 @@ export async function executeControlledWriteBack(
         disposition: 'DUPLICATE_PR_EXISTS',
         activation,
         provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
         plan: executionPlan,
         remote_action: {
           attempted: false,
-          branch_name: existingBotPr.pr.head_ref,
-          existing_pr_number: existingBotPr.pr.number,
-          existing_pr_url: existingBotPr.pr.url,
-          existing_pr_status: existingBotPr.status,
+          branch_name: existingMatch.pr.head_ref,
+          existing_pr_number: existingMatch.pr.number,
+          existing_pr_url: existingMatch.pr.url,
+          existing_pr_status: existingMatch.status,
         },
-        reason: existingBotPr.status === 'OPEN_STALE'
-          ? `Matching bot-owned PR #${existingBotPr.pr.number} (${existingBotPr.pr.head_ref}) already exists and is OPEN_STALE relative to current main; refusing to silently overwrite or rebase it.`
-          : `Matching bot-owned PR #${existingBotPr.pr.number} (${existingBotPr.pr.head_ref}) is already open and current; no duplicate branch or PR created.`,
+        reason: existingMatch.status === 'OPEN_STALE'
+          ? `Matching bot-owned PR #${existingMatch.pr.number} (${existingMatch.pr.head_ref}) already exists and is OPEN_STALE relative to current main; refusing to silently overwrite or rebase it.`
+          : `Matching bot-owned PR #${existingMatch.pr.number} (${existingMatch.pr.head_ref}) is already open and current; no duplicate branch or PR created.`,
       }),
     };
+  }
+
+  // Optional owner-confirmed global open bot-owned PR pilot limit (WB-G07; ONLY active when explicitly configured!)
+  const maxOpenBotPrsGlobal = input.governance_evidence?.max_open_bot_prs_global ?? null;
+  if (typeof maxOpenBotPrsGlobal === 'number' && Number.isInteger(maxOpenBotPrsGlobal) && maxOpenBotPrsGlobal >= 1) {
+    const openBotPrs = openPrs.filter((pr) => isAuthenticBotOwnedPr(pr, verifiedBotActorLogin));
+    if (openBotPrs.length >= maxOpenBotPrsGlobal) {
+      return {
+        plan: executionPlan,
+        receipt: finalizeReceipt({
+          run_id: input.run_id,
+          executed_at: input.executed_at,
+          disposition: 'POLICY_REJECTED',
+          activation,
+          provenance,
+          governance_preflight: governancePreflight,
+          token_provider_invoked: true,
+          plan: executionPlan,
+          remote_action: {
+            attempted: false,
+            existing_pr_number: openBotPrs[0]?.number ?? null,
+            existing_pr_url: openBotPrs[0]?.url ?? null,
+          },
+          reason: `Explicit pilot policy max_open_bot_prs_global=${maxOpenBotPrsGlobal} reached (${openBotPrs.length} authentic bot-owned PR(s) already open); deferring additional PR creation until creator reviews existing bot PR.`,
+        }),
+      };
+    }
   }
 
   // Gate 10: Immediate pre-write Studio main freshness check (§12)
@@ -1057,6 +1614,8 @@ export async function executeControlledWriteBack(
         disposition: 'VERIFICATION_FAILED',
         activation,
         provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
         plan: executionPlan,
         reason: `Failed pre-write freshness check on ${executionPlan.target_repository}@main: ${err instanceof Error ? err.message : String(err)}`,
       }),
@@ -1072,6 +1631,8 @@ export async function executeControlledWriteBack(
         disposition: 'PROPOSAL_STALE',
         activation,
         provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
         plan: executionPlan,
         reason: `Studio main advanced before branch creation (expected ${executionPlan.expected_base_commit_sha.slice(0, 12)}, observed ${liveMainBefore?.sha.slice(0, 12) ?? 'missing'}); write aborted.`,
       }),
@@ -1090,8 +1651,8 @@ export async function executeControlledWriteBack(
   } catch (err) {
     // Reconcile remote state on 422 (already exists / concurrent run) or ambiguous network error!
     const reconciledPrs = await adapter.listOpenPullRequests(executionPlan.target_repository).catch(() => []);
-    const matched = findMatchingBotPr(reconciledPrs, executionPlan);
-    if (matched) {
+    const matched = findMatchingBotPr(reconciledPrs, executionPlan, verifiedBotActorLogin);
+    if (matched?.kind === 'AUTHENTIC_BOT_PR') {
       return {
         plan: executionPlan,
         receipt: finalizeReceipt({
@@ -1100,6 +1661,8 @@ export async function executeControlledWriteBack(
           disposition: 'DUPLICATE_PR_EXISTS',
           activation,
           provenance,
+          governance_preflight: governancePreflight,
+          token_provider_invoked: true,
           plan: executionPlan,
           remote_action: {
             attempted: true,
@@ -1123,6 +1686,8 @@ export async function executeControlledWriteBack(
           disposition: 'PARTIAL_OPERATION_REQUIRES_REVIEW',
           activation,
           provenance,
+          governance_preflight: governancePreflight,
+          token_provider_invoked: true,
           plan: executionPlan,
           remote_action: {
             attempted: true,
@@ -1144,6 +1709,8 @@ export async function executeControlledWriteBack(
           : 'VERIFICATION_FAILED',
         activation,
         provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
         plan: executionPlan,
         remote_action: {
           attempted: true,
@@ -1168,6 +1735,8 @@ export async function executeControlledWriteBack(
           disposition: 'PROPOSAL_STALE',
           activation,
           provenance,
+          governance_preflight: governancePreflight,
+          token_provider_invoked: true,
           plan: executionPlan,
           remote_action: {
             attempted: true,
@@ -1187,6 +1756,8 @@ export async function executeControlledWriteBack(
         disposition: 'PARTIAL_OPERATION_REQUIRES_REVIEW',
         activation,
         provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
         plan: executionPlan,
         remote_action: {
           attempted: true,
@@ -1218,6 +1789,8 @@ export async function executeControlledWriteBack(
           disposition: 'PARTIAL_OPERATION_REQUIRES_REVIEW',
           activation,
           provenance,
+          governance_preflight: governancePreflight,
+          token_provider_invoked: true,
           plan: executionPlan,
           remote_action: {
             attempted: true,
@@ -1252,6 +1825,8 @@ export async function executeControlledWriteBack(
           : 'PARTIAL_OPERATION_REQUIRES_REVIEW',
         activation,
         provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
         plan: executionPlan,
         remote_action: {
           attempted: true,
@@ -1285,6 +1860,8 @@ export async function executeControlledWriteBack(
         disposition: 'DRAFT_PR_CREATED',
         activation,
         provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
         plan: executionPlan,
         remote_action: {
           attempted: true,
@@ -1302,8 +1879,8 @@ export async function executeControlledWriteBack(
   } catch (err) {
     // Reconcile remote PR list on ambiguous failure — NEVER blindly repeat PR creation!
     const reconciledPrs = await adapter.listOpenPullRequests(executionPlan.target_repository).catch(() => []);
-    const matched = findMatchingBotPr(reconciledPrs, executionPlan);
-    if (matched && matched.pr.draft) {
+    const matched = findMatchingBotPr(reconciledPrs, executionPlan, verifiedBotActorLogin);
+    if (matched?.kind === 'AUTHENTIC_BOT_PR' && matched.pr.draft) {
       return {
         plan: executionPlan,
         receipt: finalizeReceipt({
@@ -1312,6 +1889,8 @@ export async function executeControlledWriteBack(
           disposition: 'DRAFT_PR_CREATED',
           activation,
           provenance,
+          governance_preflight: governancePreflight,
+          token_provider_invoked: true,
           plan: executionPlan,
           remote_action: {
             attempted: true,
@@ -1336,6 +1915,8 @@ export async function executeControlledWriteBack(
         disposition: 'PARTIAL_OPERATION_REQUIRES_REVIEW',
         activation,
         provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
         plan: executionPlan,
         remote_action: {
           attempted: true,
@@ -1351,10 +1932,15 @@ export async function executeControlledWriteBack(
 }
 
 export function renderWriteBackReceiptMarkdown(receipt: WriteBackExecutionReceipt): string {
+  const preflightSummary = receipt.governance_preflight
+    ? `all_required_passed=${receipt.governance_preflight.all_required_passed} (blocking=${receipt.governance_preflight.blocking_check_ids.length}, unverifiable=${receipt.governance_preflight.unverifiable_check_ids.length})`
+    : 'not_evaluated';
   const lines = [
     `### Controlled Write-Back Receipt — \`${receipt.disposition}\``,
     `- **Policy version:** \`${receipt.policy_version}\` | **Run ID:** \`${receipt.run_id}\``,
     `- **Activation gate (\`${receipt.activation.config_variable}\`):** \`enabled=${receipt.activation.enabled}\` (\`auto_publish_var_ignored=true\`)`,
+    `- **Governance preflight (RS-WB-GOV-001):** \`${preflightSummary}\` | **Token provider invoked:** \`${receipt.token_provider_invoked ?? false}\``,
+    `- **Execution plan digest:** \`${receipt.plan_digest ? receipt.plan_digest.slice(0, 16) : 'none'}\``,
     `- **Trusted Statistics main:** \`${receipt.provenance.trusted_statistics_main_sha ?? 'null'}\` | **Published commit:** \`${receipt.provenance.published_statistics_commit_sha ?? 'null'}\``,
     `- **Studio main:** \`${receipt.provenance.current_studio_main_sha ?? 'null'}\` | **Remodeling main:** \`${receipt.provenance.current_remodeling_main_sha ?? 'null'}\``,
     `- **Evaluated proposal:** \`${receipt.evaluated_proposal_id ?? 'none'}\` | **PRs created:** \`${receipt.limits.prs_created_this_run}/${receipt.limits.max_prs_per_run}\``,

@@ -28,16 +28,23 @@ import { compareSources } from '../../src/engine/comparator.ts';
 import { buildComposition } from '../../src/engine/composition.ts';
 import {
   PROFILE_GENERATOR_PATH,
+  WRITE_BACK_ENVIRONMENT_NAME,
   WRITE_BACK_GOVERNANCE_POLICY,
+  WRITE_BACK_PREFLIGHT_CHECK_IDS,
+  WRITE_BACK_TRUSTED_WORKFLOW_PATH,
   WriteBackGitHubApiError,
   buildCreativeIntelligenceArtifact,
   buildRemediationEvidenceArtifact,
   evaluateWriteBackActivation,
   executeControlledWriteBack,
   generateVerifiedDryRunPatchProposals,
+  isAuthenticBotOwnedPr,
   parseBotPrMetadata,
   renderWriteBackReceiptMarkdown,
   type ExecuteControlledWriteBackInput,
+  type WriteBackGovernanceEnvironmentEvidence,
+  type WriteBackTokenGrant,
+  type WriteBackTokenProvider,
 } from '../../src/engine/creative-intelligence/index.ts';
 import { gitBlobSha, sha256Hex } from '../../src/engine/git-objects.ts';
 import { buildKnowledgeGraph } from '../../src/engine/graph-builder.ts';
@@ -220,6 +227,64 @@ interface MockGitHubState {
   };
 }
 
+const MOCK_APP_ID = '900001';
+const MOCK_APP_SLUG = 'reltroner-statistics-write-back';
+const MOCK_INSTALLATION_ID = '900002';
+const MOCK_BOT_ACTOR = 'reltroner-statistics-write-back[bot]';
+
+function makeVerifiedGovernanceEvidence(
+  overrides: Partial<WriteBackGovernanceEnvironmentEvidence> = {},
+): WriteBackGovernanceEnvironmentEvidence {
+  return {
+    workflow_path: WRITE_BACK_TRUSTED_WORKFLOW_PATH,
+    environment_name: WRITE_BACK_ENVIRONMENT_NAME,
+    environment_verified: true,
+    studio_main_protected: true,
+    studio_direct_push_blocked: true,
+    studio_force_push_blocked: true,
+    statistics_main_protected: true,
+    workflow_isolated_from_pr: true,
+    bot_can_bypass_main_protection: false,
+    approved_app_id: MOCK_APP_ID,
+    approved_app_slug: MOCK_APP_SLUG,
+    approved_installation_id: MOCK_INSTALLATION_ID,
+    expected_bot_actor_login: MOCK_BOT_ACTOR,
+    max_open_bot_prs_global: null,
+    ...overrides,
+  };
+}
+
+function createMockTokenProvider(
+  grantOverrides: Partial<WriteBackTokenGrant> | null = {},
+): { provider: WriteBackTokenProvider; calls: number } {
+  const tracker = { calls: 0 };
+  const provider: WriteBackTokenProvider = {
+    provider_kind: 'MOCK_GITHUB_APP_PROVIDER',
+    async acquireInstallationToken() {
+      tracker.calls += 1;
+      if (grantOverrides === null) return null;
+      return {
+        token: ['mock', 'ghapp', 'inst', 'tok', String(tracker.calls)].join('_'),
+        expires_at: '2026-12-04T13:00:00Z',
+        app_id: MOCK_APP_ID,
+        app_slug: MOCK_APP_SLUG,
+        installation_id: MOCK_INSTALLATION_ID,
+        repositories: ['Reltroner/reltroner-studio'],
+        permissions: { metadata: 'read', contents: 'write', pull_requests: 'write' },
+        bot_actor_login: MOCK_BOT_ACTOR,
+        single_repository_verified: true,
+        ...grantOverrides,
+      };
+    },
+  };
+  return {
+    provider,
+    get calls() {
+      return tracker.calls;
+    },
+  };
+}
+
 function createMockGitHubAdapter(
   initialMainSha: string,
   initialFiles: Record<string, Uint8Array>,
@@ -308,6 +373,9 @@ function createMockGitHubAdapter(
         head_ref: params.head_branch,
         head_sha: br?.sha ?? state.mainSha,
         base_ref: 'main',
+        author_login: MOCK_BOT_ACTOR,
+        author_type: 'Bot',
+        head_repo_full_name: 'Reltroner/reltroner-studio',
       });
       state.hooks?.onCreatePr?.();
       return { number: num, url, draft: true, head_ref: params.head_branch, base_ref: 'main' };
@@ -344,8 +412,31 @@ function makeBaseInput(
       graph: world.graph,
       lifecycle: null,
     },
+    governance_evidence: makeVerifiedGovernanceEvidence(),
+    token_provider: null,
     write_adapter: null,
     ...overrides,
+  };
+}
+
+/**
+ * Helper exercising the real two-phase Phase C -> Phase D -> Phase E -> Phase F -> Phase G flow:
+ * first computes the verified canonical `plan_digest` in credential-free `verify_only` mode,
+ * then binds that exact digest and a mock GitHub App token provider into `execute` mode.
+ */
+async function makeVerifiedExecuteInput(
+  world: Awaited<ReturnType<typeof buildE2FixtureWorld>>,
+  overrides: Partial<ExecuteControlledWriteBackInput> = {},
+): Promise<{ input: ExecuteControlledWriteBackInput; tokenTracker: ReturnType<typeof createMockTokenProvider> }> {
+  const verifyRes = await executeControlledWriteBack(makeBaseInput(world, { verify_only: true }));
+  const tokenTracker = createMockTokenProvider();
+  return {
+    tokenTracker,
+    input: makeBaseInput(world, {
+      expected_plan_digest: verifyRes.plan?.plan_digest ?? null,
+      token_provider: tokenTracker.provider,
+      ...overrides,
+    }),
   };
 }
 
@@ -406,11 +497,14 @@ test('E2-4: fresh authorized generated-field proposal creates single verified dr
   const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
   const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes });
 
-  const { receipt, plan } = await executeControlledWriteBack(
-    makeBaseInput(world, { write_adapter: adapter }),
-  );
+  const { input } = await makeVerifiedExecuteInput(world, { write_adapter: adapter });
+  const { receipt, plan } = await executeControlledWriteBack(input);
   WriteBackExecutionReceiptSchema.parse(receipt);
   assert.equal(receipt.disposition, 'DRAFT_PR_CREATED');
+  assert.equal(receipt.governance_preflight?.all_required_passed, true);
+  assert.equal(receipt.governance_preflight?.checks.length, 15);
+  assert.equal(receipt.token_provider_invoked, true);
+  assert.equal(receipt.plan_digest, plan?.plan_digest);
   assert.equal(receipt.limits.prs_created_this_run, 1);
   assert.equal(receipt.remote_action.pr_draft, true);
   assert.equal(receipt.remote_action.pr_number, 100);
@@ -732,9 +826,8 @@ test('E2-14: repository_dispatch and arbitrary patch/script payloads are structu
 // ------------------------------------------------------------------ 15. Credential unavailable produces no-write result
 test('E2-15: missing write credential returns CREDENTIAL_UNAVAILABLE cleanly after independent verification succeeds', async () => {
   const world = await buildE2FixtureWorld();
-  const { receipt, plan } = await executeControlledWriteBack(
-    makeBaseInput(world, { write_adapter: null }),
-  );
+  const { input } = await makeVerifiedExecuteInput(world, { token_provider: null, write_adapter: null });
+  const { receipt, plan } = await executeControlledWriteBack(input);
   WriteBackExecutionReceiptSchema.parse(receipt);
   assert.equal(receipt.disposition, 'CREDENTIAL_UNAVAILABLE');
   assert.ok(plan, 'Execution plan should still be verified before checking credential availability');
@@ -748,12 +841,14 @@ test('E2-16: repeated execution detects existing bot-owned PR (OPEN_CURRENT and 
   const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
   const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes });
 
-  const first = await executeControlledWriteBack(makeBaseInput(world, { write_adapter: adapter }));
+  const { input: firstInput } = await makeVerifiedExecuteInput(world, { write_adapter: adapter });
+  const first = await executeControlledWriteBack(firstInput);
   assert.equal(first.receipt.disposition, 'DRAFT_PR_CREATED');
   assert.equal(state.prs.length, 1);
 
   // Second identical run -> DUPLICATE_PR_EXISTS (OPEN_CURRENT)
-  const second = await executeControlledWriteBack(makeBaseInput(world, { write_adapter: adapter }));
+  const { input: secondInput } = await makeVerifiedExecuteInput(world, { write_adapter: adapter });
+  const second = await executeControlledWriteBack(secondInput);
   WriteBackExecutionReceiptSchema.parse(second.receipt);
   assert.equal(second.receipt.disposition, 'DUPLICATE_PR_EXISTS');
   assert.equal(second.receipt.remote_action.existing_pr_number, 100);
@@ -762,7 +857,8 @@ test('E2-16: repeated execution detects existing bot-owned PR (OPEN_CURRENT and 
 
   // Simulate an older stale bot PR targeting an older base SHA -> DUPLICATE_PR_EXISTS (OPEN_STALE), never overwritten/rebased!
   state.prs[0]!.body = state.prs[0]!.body.replaceAll(SHA_P1, '5'.repeat(40));
-  const third = await executeControlledWriteBack(makeBaseInput(world, { write_adapter: adapter }));
+  const { input: thirdInput } = await makeVerifiedExecuteInput(world, { write_adapter: adapter });
+  const third = await executeControlledWriteBack(thirdInput);
   assert.equal(third.receipt.disposition, 'DUPLICATE_PR_EXISTS');
   assert.equal(third.receipt.remote_action.existing_pr_status, 'OPEN_STALE');
   assert.equal(state.prs.length, 1);
@@ -774,9 +870,11 @@ test('E2-17: concurrent executions against shared GitHub state create at most on
   const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
   const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes });
 
+  const { input: inputA } = await makeVerifiedExecuteInput(world, { run_id: 'concurrent-a', write_adapter: adapter });
+  const { input: inputB } = await makeVerifiedExecuteInput(world, { run_id: 'concurrent-b', write_adapter: adapter });
   const [resA, resB] = await Promise.all([
-    executeControlledWriteBack(makeBaseInput(world, { run_id: 'concurrent-a', write_adapter: adapter })),
-    executeControlledWriteBack(makeBaseInput(world, { run_id: 'concurrent-b', write_adapter: adapter })),
+    executeControlledWriteBack(inputA),
+    executeControlledWriteBack(inputB),
   ]);
   WriteBackExecutionReceiptSchema.parse(resA.receipt);
   WriteBackExecutionReceiptSchema.parse(resB.receipt);
@@ -806,7 +904,8 @@ test('E2-18: Studio main advancing after bot branch creation halts further write
     },
   });
 
-  const { receipt } = await executeControlledWriteBack(makeBaseInput(world, { write_adapter: adapter }));
+  const { input } = await makeVerifiedExecuteInput(world, { write_adapter: adapter });
+  const { receipt } = await executeControlledWriteBack(input);
   WriteBackExecutionReceiptSchema.parse(receipt);
   assert.equal(receipt.disposition, 'PROPOSAL_STALE');
   assert.equal(receipt.remote_action.branch_created, true);
@@ -828,7 +927,8 @@ test('E2-19: ambiguous network timeout after commit or PR creation reconciles re
       },
     },
   });
-  const resA = await executeControlledWriteBack(makeBaseInput(world, { write_adapter: mockCommitTimeout.adapter }));
+  const { input: inputA } = await makeVerifiedExecuteInput(world, { write_adapter: mockCommitTimeout.adapter });
+  const resA = await executeControlledWriteBack(inputA);
   WriteBackExecutionReceiptSchema.parse(resA.receipt);
   assert.equal(resA.receipt.disposition, 'PARTIAL_OPERATION_REQUIRES_REVIEW');
   assert.equal(resA.receipt.remote_action.reconciliation_performed, true);
@@ -843,7 +943,8 @@ test('E2-19: ambiguous network timeout after commit or PR creation reconciles re
       },
     },
   });
-  const resB = await executeControlledWriteBack(makeBaseInput(world, { write_adapter: mockPrTimeout.adapter }));
+  const { input: inputB } = await makeVerifiedExecuteInput(world, { write_adapter: mockPrTimeout.adapter });
+  const resB = await executeControlledWriteBack(inputB);
   WriteBackExecutionReceiptSchema.parse(resB.receipt);
   assert.equal(resB.receipt.disposition, 'DRAFT_PR_CREATED');
   assert.equal(resB.receipt.remote_action.reconciliation_performed, true);
@@ -955,7 +1056,8 @@ test('E2-23: synthetic credentials injected into remote failures never appear in
     },
   });
 
-  const { receipt } = await executeControlledWriteBack(makeBaseInput(world, { write_adapter: adapter }));
+  const { input } = await makeVerifiedExecuteInput(world, { write_adapter: adapter });
+  const { receipt } = await executeControlledWriteBack(input);
   WriteBackExecutionReceiptSchema.parse(receipt);
   const combined = `${JSON.stringify(receipt)}\n${renderWriteBackReceiptMarkdown(receipt)}`;
   for (const secret of [synGhPat, synBearer, synUrlCreds]) {
@@ -978,13 +1080,17 @@ test('E2-24: pre-existing unrelated owner branches and PRs remain completely unt
     head_ref: 'feat/owner-alpha-lore',
     head_sha: ownerBranchSha,
     base_ref: 'main',
+    author_login: 'Reltroner',
+    author_type: 'User',
+    head_repo_full_name: 'Reltroner/reltroner-studio',
   };
   const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes }, {
     initialPrs: [ownerPr],
     initialOwnerBranches: { 'feat/owner-alpha-lore': ownerBranchSha },
   });
 
-  const { receipt } = await executeControlledWriteBack(makeBaseInput(world, { write_adapter: adapter }));
+  const { input } = await makeVerifiedExecuteInput(world, { write_adapter: adapter });
+  const { receipt } = await executeControlledWriteBack(input);
   WriteBackExecutionReceiptSchema.parse(receipt);
   assert.equal(receipt.disposition, 'DRAFT_PR_CREATED');
   // Owner branch & PR #77 remain completely unchanged!
@@ -992,4 +1098,288 @@ test('E2-24: pre-existing unrelated owner branches and PRs remain completely unt
   const ownerPrAfter = state.prs.find((p) => p.number === 77);
   assert.deepEqual(ownerPrAfter, ownerPr);
   assert.equal(state.prs.length, 2);
+});
+
+// ================================================================== RS-WB-GOV-001 §6 Governance Acceptance Tests
+
+test('E2-G1: missing or unverified repository protection or bot bypass permission blocks execution BEFORE Phase F token request', async () => {
+  const world = await buildE2FixtureWorld();
+  const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
+
+  const cases: Array<{ label: string; envOverride: Partial<WriteBackGovernanceEnvironmentEvidence>; expectedBlocker: (typeof WRITE_BACK_PREFLIGHT_CHECK_IDS)[number] }> = [
+    { label: 'Studio main unprotected', envOverride: { studio_main_protected: false }, expectedBlocker: 'effective_studio_main_protection' },
+    { label: 'Studio protection unverifiable', envOverride: { studio_main_protected: null }, expectedBlocker: 'effective_studio_main_protection' },
+    { label: 'Statistics main unprotected', envOverride: { statistics_main_protected: false }, expectedBlocker: 'effective_trusted_workflow_protection' },
+    { label: 'Bot has main bypass permission', envOverride: { bot_can_bypass_main_protection: true }, expectedBlocker: 'absence_of_bot_bypass_permissions' },
+  ];
+
+  for (const tc of cases) {
+    const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes });
+    const { input, tokenTracker } = await makeVerifiedExecuteInput(world, {
+      governance_evidence: makeVerifiedGovernanceEvidence(tc.envOverride),
+      write_adapter: adapter,
+    });
+    const { receipt } = await executeControlledWriteBack(input);
+    WriteBackExecutionReceiptSchema.parse(receipt);
+    assert.equal(receipt.disposition, 'POLICY_REJECTED', tc.label);
+    assert.equal(receipt.token_provider_invoked, false, `${tc.label}: must not invoke token provider`);
+    assert.equal(tokenTracker.calls, 0, `${tc.label}: zero token provider calls`);
+    assert.equal(state.writeCalls.length, 0, `${tc.label}: zero source writes`);
+    assert.ok(receipt.governance_preflight?.blocking_check_ids.includes(tc.expectedBlocker), `${tc.label}: blocker ${tc.expectedBlocker}`);
+  }
+});
+
+test('E2-G2: unverified or mismatched GitHub App installation identity blocks execution with zero source writes', async () => {
+  const world = await buildE2FixtureWorld();
+  const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
+  const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes });
+
+  // Missing approved App ID -> blocked BEFORE requesting token
+  const { input: unconfigured, tokenTracker: t1 } = await makeVerifiedExecuteInput(world, {
+    governance_evidence: makeVerifiedGovernanceEvidence({ approved_app_id: null, approved_installation_id: null }),
+    write_adapter: adapter,
+  });
+  const r1 = await executeControlledWriteBack(unconfigured);
+  WriteBackExecutionReceiptSchema.parse(r1.receipt);
+  assert.equal(r1.receipt.disposition, 'POLICY_REJECTED');
+  assert.equal(t1.calls, 0);
+
+  // Wrong App ID returned by provider -> blocked AFTER token inspection with zero writes
+  const wrongAppProvider = createMockTokenProvider({ app_id: '999999' });
+  const { input: wrongApp } = await makeVerifiedExecuteInput(world, {
+    token_provider: wrongAppProvider.provider,
+    write_adapter: adapter,
+  });
+  const r2 = await executeControlledWriteBack(wrongApp);
+  WriteBackExecutionReceiptSchema.parse(r2.receipt);
+  assert.equal(r2.receipt.disposition, 'POLICY_REJECTED');
+  assert.ok(r2.receipt.governance_preflight?.blocking_check_ids.includes('approved_github_app_installation_identity'));
+  assert.equal(state.writeCalls.length, 0);
+});
+
+test('E2-G3: overbroad credential scope (multi-repo, forbidden permission, admin level, or expired token) blocks execution', async () => {
+  const world = await buildE2FixtureWorld();
+  const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
+
+  const badGrants: Array<{ label: string; override: Partial<WriteBackTokenGrant> }> = [
+    { label: 'multi-repository scope', override: { repositories: ['Reltroner/reltroner-studio', 'Reltroner/reltroner-studio-remodeling'] } },
+    { label: 'unverified single repository', override: { single_repository_verified: false } },
+    { label: 'forbidden workflows permission', override: { permissions: { metadata: 'read', contents: 'write', pull_requests: 'write', workflows: 'write' } } },
+    { label: 'forbidden administration permission', override: { permissions: { metadata: 'read', contents: 'write', pull_requests: 'write', administration: 'write' } } },
+    { label: 'admin permission level', override: { permissions: { metadata: 'read', contents: 'admin', pull_requests: 'write' } } },
+    { label: 'expired installation token', override: { expires_at: '2026-12-04T11:59:59Z' } },
+  ];
+
+  for (const bg of badGrants) {
+    const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes });
+    const badProvider = createMockTokenProvider(bg.override);
+    const { input } = await makeVerifiedExecuteInput(world, {
+      token_provider: badProvider.provider,
+      write_adapter: adapter,
+    });
+    const { receipt } = await executeControlledWriteBack(input);
+    WriteBackExecutionReceiptSchema.parse(receipt);
+    assert.equal(receipt.disposition, 'POLICY_REJECTED', bg.label);
+    assert.ok(receipt.governance_preflight?.blocking_check_ids.includes('repository_limited_token_scope'), bg.label);
+    assert.equal(state.writeCalls.length, 0, `${bg.label}: zero source writes`);
+  }
+});
+
+test('E2-G4: environment mismatch, unverified environment name alone, or workflow path mismatch blocks execution BEFORE Phase F', async () => {
+  const world = await buildE2FixtureWorld();
+  const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
+
+  const cases: Array<{ label: string; envOverride: Partial<WriteBackGovernanceEnvironmentEvidence>; blocker: (typeof WRITE_BACK_PREFLIGHT_CHECK_IDS)[number] }> = [
+    { label: 'wrong environment name', envOverride: { environment_name: 'production' }, blocker: 'approved_protected_environment' },
+    { label: 'environment name set without independent verification', envOverride: { environment_name: WRITE_BACK_ENVIRONMENT_NAME, environment_verified: null }, blocker: 'approved_protected_environment' },
+    { label: 'wrong trusted workflow path', envOverride: { workflow_path: '.github/workflows/ci.yml' }, blocker: 'trusted_statistics_main_and_workflow' },
+  ];
+
+  for (const tc of cases) {
+    const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes });
+    const { input, tokenTracker } = await makeVerifiedExecuteInput(world, {
+      governance_evidence: makeVerifiedGovernanceEvidence(tc.envOverride),
+      write_adapter: adapter,
+    });
+    const { receipt } = await executeControlledWriteBack(input);
+    WriteBackExecutionReceiptSchema.parse(receipt);
+    assert.equal(receipt.disposition, 'POLICY_REJECTED', tc.label);
+    assert.equal(tokenTracker.calls, 0, `${tc.label}: must not invoke token provider`);
+    assert.equal(state.writeCalls.length, 0);
+    assert.ok(receipt.governance_preflight?.blocking_check_ids.includes(tc.blocker), tc.label);
+  }
+});
+
+test('E2-G5: disabled execution and empty proposal sets NEVER request a privileged token', async () => {
+  const dirtyWorld = await buildE2FixtureWorld({ depeisitDerived: '350.000' });
+  const cleanWorld = await buildE2FixtureWorld({ depeisitDerived: '360.000' });
+  const alphaBytes = await dirtyWorld.prod.readBlob(dirtyWorld.prod.entries.get('content/factions/alpha.md')!.sha);
+  const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes });
+
+  const disabledTracker = createMockTokenProvider();
+  const disabledRes = await executeControlledWriteBack(makeBaseInput(dirtyWorld, {
+    write_back_enabled_raw: undefined,
+    token_provider: disabledTracker.provider,
+    write_adapter: adapter,
+  }));
+  WriteBackExecutionReceiptSchema.parse(disabledRes.receipt);
+  assert.equal(disabledRes.receipt.disposition, 'WRITE_BACK_DISABLED');
+  assert.equal(disabledRes.receipt.token_provider_invoked, false);
+  assert.equal(disabledTracker.calls, 0);
+
+  const emptyTracker = createMockTokenProvider();
+  const emptyRes = await executeControlledWriteBack(makeBaseInput(cleanWorld, {
+    write_back_enabled_raw: 'true',
+    token_provider: emptyTracker.provider,
+    write_adapter: adapter,
+  }));
+  WriteBackExecutionReceiptSchema.parse(emptyRes.receipt);
+  assert.equal(emptyRes.receipt.disposition, 'NO_ELIGIBLE_PROPOSALS');
+  assert.equal(emptyRes.receipt.token_provider_invoked, false);
+  assert.equal(emptyTracker.calls, 0);
+  assert.equal(state.writeCalls.length, 0);
+});
+
+test('E2-G6: regenerated execution plan_digest mismatch or missing expected_plan_digest prevents privileged operations BEFORE Phase F', async () => {
+  const world = await buildE2FixtureWorld();
+  const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
+  const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes });
+
+  const tMismatch = createMockTokenProvider();
+  const rMismatch = await executeControlledWriteBack(makeBaseInput(world, {
+    expected_plan_digest: '0'.repeat(64),
+    token_provider: tMismatch.provider,
+    write_adapter: adapter,
+  }));
+  WriteBackExecutionReceiptSchema.parse(rMismatch.receipt);
+  assert.equal(rMismatch.receipt.disposition, 'VERIFICATION_FAILED');
+  assert.equal(rMismatch.receipt.token_provider_invoked, false);
+  assert.equal(tMismatch.calls, 0);
+  assert.ok(rMismatch.receipt.governance_preflight?.blocking_check_ids.includes('exact_approved_execution_plan_digest'));
+
+  const tMissing = createMockTokenProvider();
+  const rMissing = await executeControlledWriteBack(makeBaseInput(world, {
+    expected_plan_digest: null,
+    token_provider: tMissing.provider,
+    write_adapter: adapter,
+  }));
+  WriteBackExecutionReceiptSchema.parse(rMissing.receipt);
+  assert.equal(rMissing.receipt.disposition, 'POLICY_REJECTED');
+  assert.equal(tMissing.calls, 0);
+  assert.equal(state.writeCalls.length, 0);
+});
+
+test('E2-G7: authentic bot-actor ownership validation rejects spoofed fork/human PRs and halts on same-branch non-bot collisions', async () => {
+  const world = await buildE2FixtureWorld();
+  const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
+  const verifyRes = await executeControlledWriteBack(makeBaseInput(world, { verify_only: true }));
+  assert.ok(verifyRes.plan);
+
+  // Fork PR spoofing both bot branch prefix and mutable STATISTICS_WRITE_BACK_META comment is NOT authentic bot-owned!
+  const spoofedForkPr: ExistingPullRequestSummary = {
+    number: 88,
+    url: 'https://github.com/Reltroner/reltroner-studio/pull/88',
+    state: 'open',
+    draft: true,
+    title: verifyRes.plan.pr_title,
+    body: verifyRes.plan.pr_body,
+    head_ref: verifyRes.plan.bot_branch_name,
+    head_sha: SHA_P1,
+    base_ref: 'main',
+    author_login: 'external-attacker',
+    author_type: 'User',
+    head_repo_full_name: 'external-attacker/reltroner-studio',
+  };
+  assert.equal(isAuthenticBotOwnedPr(spoofedForkPr, MOCK_BOT_ACTOR), false);
+
+  // Same-repo human PR occupying exact target bot branch name is NOT treated as bot-owned; safely halts for review!
+  const humanCollisionPr: ExistingPullRequestSummary = {
+    ...spoofedForkPr,
+    number: 89,
+    url: 'https://github.com/Reltroner/reltroner-studio/pull/89',
+    author_login: 'Reltroner',
+    author_type: 'User',
+    head_repo_full_name: 'Reltroner/reltroner-studio',
+  };
+  assert.equal(isAuthenticBotOwnedPr(humanCollisionPr, MOCK_BOT_ACTOR), false);
+
+  const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes }, {
+    initialPrs: [humanCollisionPr],
+  });
+  const { input } = await makeVerifiedExecuteInput(world, { write_adapter: adapter });
+  const { receipt } = await executeControlledWriteBack(input);
+  WriteBackExecutionReceiptSchema.parse(receipt);
+  assert.equal(receipt.disposition, 'PARTIAL_OPERATION_REQUIRES_REVIEW');
+  assert.equal(state.writeCalls.length, 0);
+});
+
+test('E2-G8: optional pilot global open bot-owned PR cap blocks additional PRs when explicitly configured', async () => {
+  const world = await buildE2FixtureWorld();
+  const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
+  const existingOtherBotPr: ExistingPullRequestSummary = {
+    number: 95,
+    url: 'https://github.com/Reltroner/reltroner-studio/pull/95',
+    state: 'open',
+    draft: true,
+    title: '[Draft] Unrelated generated field sync',
+    body: 'Other open bot PR.',
+    head_ref: 'bot/statistics-generated-fix/iss-other000000-0123456789ab',
+    head_sha: SHA_P1,
+    base_ref: 'main',
+    author_login: MOCK_BOT_ACTOR,
+    author_type: 'Bot',
+    head_repo_full_name: 'Reltroner/reltroner-studio',
+  };
+  const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes }, {
+    initialPrs: [existingOtherBotPr],
+  });
+  const { input } = await makeVerifiedExecuteInput(world, {
+    governance_evidence: makeVerifiedGovernanceEvidence({ max_open_bot_prs_global: 1 }),
+    write_adapter: adapter,
+  });
+  const { receipt } = await executeControlledWriteBack(input);
+  WriteBackExecutionReceiptSchema.parse(receipt);
+  assert.equal(receipt.disposition, 'POLICY_REJECTED');
+  assert.match(receipt.reason, /max_open_bot_prs_global=1/);
+  assert.equal(state.writeCalls.length, 0);
+});
+
+test('E2-G9: disabled-by-default bounded scheduled trigger readiness performs zero writes and workflow binds plan_digest', async () => {
+  const world = await buildE2FixtureWorld();
+  const tokenTracker = createMockTokenProvider();
+  const { receipt } = await executeControlledWriteBack(makeBaseInput(world, {
+    write_back_enabled_raw: undefined,
+    workflow: {
+      event_name: 'schedule',
+      git_ref: 'refs/heads/main',
+      trusted_statistics_main_sha: SHA_STATS_MAIN,
+      published_statistics_commit_sha: SHA_STATS_MAIN,
+      artifact_source: 'VERIFIED_MAIN_PRODUCTION',
+    },
+    token_provider: tokenTracker.provider,
+  }));
+  WriteBackExecutionReceiptSchema.parse(receipt);
+  assert.equal(receipt.disposition, 'WRITE_BACK_DISABLED');
+  assert.equal(tokenTracker.calls, 0);
+
+  const wfSrc = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'write-back.yml'), 'utf8');
+  const wfNonComments = wfSrc.split(/\r?\n/).filter((ln) => !ln.trim().startsWith('#')).join('\n');
+  assert.match(wfNonComments, /^\s*schedule:/m);
+  assert.match(wfNonComments, /plan_digest/);
+  assert.match(wfNonComments, /--expected-plan-digest/);
+  assert.match(wfNonComments, /environment:\s*statistics-write-back/);
+});
+
+test('E2-G10: passing a raw write_adapter without a GitHub App token provider is rejected fail-closed (WB-G03)', async () => {
+  const world = await buildE2FixtureWorld();
+  const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
+  const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes });
+  const { input } = await makeVerifiedExecuteInput(world, {
+    token_provider: null,
+    write_adapter: adapter,
+  });
+  const { receipt } = await executeControlledWriteBack(input);
+  WriteBackExecutionReceiptSchema.parse(receipt);
+  assert.equal(receipt.disposition, 'POLICY_REJECTED');
+  assert.equal(state.writeCalls.length, 0);
 });

@@ -33,7 +33,18 @@ import { ROOT, parseArgs } from './lib/context.ts';
 
 const args = parseArgs(
   process.argv.slice(2),
-  ['--mode', '--out-dir', '--site-url', '--manifest-path', '--patch-proposals-path', '--github-output', '--step-summary', '--run-id'],
+  [
+    '--mode',
+    '--out-dir',
+    '--site-url',
+    '--manifest-path',
+    '--patch-proposals-path',
+    '--expected-plan-digest',
+    '--workflow-path',
+    '--github-output',
+    '--step-summary',
+    '--run-id',
+  ],
   [],
 );
 const str = (k: string) => (typeof args[k] === 'string' ? (args[k] as string) : undefined);
@@ -75,6 +86,15 @@ async function fetchLiveBytes(url: string): Promise<Uint8Array | null> {
   } catch {
     return null;
   }
+}
+
+function resolveWorkflowPath(): string | null {
+  const explicit = str('--workflow-path')?.trim();
+  if (explicit) return explicit;
+  const wfRef = process.env.GITHUB_WORKFLOW_REF?.trim();
+  if (!wfRef) return null;
+  const match = /^[^/]+\/[^/]+\/(.+?)@/.exec(wfRef);
+  return match?.[1] ?? null;
 }
 
 async function main(): Promise<void> {
@@ -137,7 +157,10 @@ async function main(): Promise<void> {
     artifact_source: gitRef === 'refs/heads/main' ? 'VERIFIED_MAIN_PRODUCTION' : 'LOCAL_UNVERIFIED',
   };
 
-  // Privileged token is ONLY consumed in `--mode execute`, NEVER in `--mode verify-only` or when disabled!
+  // Privileged token is NEVER provisioned or acquired in Slice 13 (`RS-WB-GOV-001` WB-G03).
+  // Furthermore, fail-closed governance preflight refuses any execution without verified repository
+  // protection, protected `statistics-write-back` environment, and a repository-scoped GitHub App
+  // token provider verifying installation identity and exact minimal token scope.
   const privilegedToken = mode === 'execute' && activation.enabled
     ? (process.env.STUDIO_WRITE_BACK_TOKEN?.trim() || '')
     : '';
@@ -152,6 +175,23 @@ async function main(): Promise<void> {
     published_artifacts: publishedArtifacts,
     current_production_snapshot: prodSnap,
     current_remodeling_snapshot: remSnap,
+    expected_plan_digest: str('--expected-plan-digest') ?? null,
+    governance_evidence: {
+      workflow_path: resolveWorkflowPath(),
+      // Fail-closed: NEVER fabricate verification flags from environment/config presence alone (§4).
+      environment_name: process.env.WRITE_BACK_ENVIRONMENT_NAME?.trim() || null,
+      environment_verified: null,
+      studio_main_protected: null,
+      studio_direct_push_blocked: null,
+      studio_force_push_blocked: null,
+      statistics_main_protected: null,
+      workflow_isolated_from_pr: null,
+      bot_can_bypass_main_protection: null,
+      approved_app_id: null,
+      approved_app_slug: null,
+      approved_installation_id: null,
+    },
+    token_provider: null,
     write_adapter: writeAdapter,
     verify_only: mode === 'verify-only',
   });
@@ -174,6 +214,7 @@ async function main(): Promise<void> {
         `disposition=${receipt.disposition}`,
         `should_submit=${shouldSubmit ? 'true' : 'false'}`,
         `plan_id=${plan?.plan_id ?? ''}`,
+        `plan_digest=${plan?.plan_digest ?? ''}`,
         `semantic_correction_id=${plan?.semantic_correction_id ?? ''}`,
       ].join('\n') + '\n',
       'utf8',

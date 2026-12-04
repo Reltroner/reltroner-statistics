@@ -17,10 +17,13 @@ import {
   BOT_BRANCH_NAME_RE,
   WRITE_BACK_GOVERNANCE_POLICY,
   WriteBackGitHubApiError,
+  validateGitHubAppTokenGrant,
   type CommitSingleFileParams,
   type CreateDraftPrParams,
   type ExistingPullRequestSummary,
   type WriteBackGitHubAdapter,
+  type WriteBackTokenGrant,
+  type WriteBackTokenProvider,
 } from '../domain/write-back.ts';
 import { sanitizeDiagnosticText } from '../engine/diagnostics.ts';
 
@@ -28,10 +31,13 @@ export {
   AUTHORIZED_STUDIO_PROFILE_PATH_RE,
   BOT_BRANCH_NAME_RE,
   WriteBackGitHubApiError,
+  validateGitHubAppTokenGrant,
   type CommitSingleFileParams,
   type CreateDraftPrParams,
   type ExistingPullRequestSummary,
   type WriteBackGitHubAdapter,
+  type WriteBackTokenGrant,
+  type WriteBackTokenProvider,
 };
 
 function makeApiError(status: number, rawMessage: string, ambiguous = false): WriteBackGitHubApiError {
@@ -156,20 +162,29 @@ export function createGitHubRestWriteBackAdapter(opts: GitHubRestWriteBackAdapte
         draft?: boolean;
         title: string;
         body?: string | null;
-        head: { ref: string; sha: string };
+        user?: { login?: string; type?: string } | null;
+        head: { ref: string; sha: string; repo?: { full_name?: string } | null };
         base: { ref: string };
       }>>('GET', `/repos/${repository}/pulls?state=open&base=main&per_page=100`);
-      return (data ?? []).map((pr) => ({
-        number: pr.number,
-        url: pr.html_url,
-        state: pr.state,
-        draft: Boolean(pr.draft),
-        title: pr.title,
-        body: pr.body ?? '',
-        head_ref: pr.head.ref,
-        head_sha: pr.head.sha,
-        base_ref: pr.base.ref,
-      }));
+      return (data ?? []).map((pr) => {
+        const rawType = pr.user?.type;
+        const authorType: ExistingPullRequestSummary['author_type'] =
+          rawType === 'Bot' || rawType === 'User' || rawType === 'Organization' ? rawType : 'Unknown';
+        return {
+          number: pr.number,
+          url: pr.html_url,
+          state: pr.state,
+          draft: Boolean(pr.draft),
+          title: pr.title,
+          body: pr.body ?? '',
+          head_ref: pr.head.ref,
+          head_sha: pr.head.sha,
+          base_ref: pr.base.ref,
+          author_login: pr.user?.login ?? '',
+          author_type: authorType,
+          head_repo_full_name: pr.head.repo?.full_name ?? '',
+        };
+      });
     },
 
     async createBranch(

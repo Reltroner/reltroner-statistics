@@ -9,7 +9,7 @@
     },
     "policy_version": {
       "type": "string",
-      "const": "E2-1.0.0"
+      "const": "E2-1.1.0-RS-WB-GOV-001"
     },
     "run_id": {
       "type": "string",
@@ -150,6 +150,129 @@
         "current_remodeling_main_sha"
       ],
       "additionalProperties": false
+    },
+    "governance_preflight": {
+      "type": "object",
+      "properties": {
+        "all_required_passed": {
+          "type": "boolean"
+        },
+        "blocking_check_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "approved_repository_identity",
+              "approved_generated_field_rule",
+              "trusted_statistics_main_and_workflow",
+              "actual_verified_production_deployment",
+              "verified_artifact_provenance",
+              "current_studio_main_identity",
+              "current_remodeling_generator_identity",
+              "effective_studio_main_protection",
+              "effective_trusted_workflow_protection",
+              "approved_protected_environment",
+              "approved_github_app_installation_identity",
+              "repository_limited_token_scope",
+              "absence_of_bot_bypass_permissions",
+              "exact_approved_execution_plan_digest",
+              "current_activation_and_execution_limits"
+            ]
+          }
+        },
+        "unverifiable_check_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "approved_repository_identity",
+              "approved_generated_field_rule",
+              "trusted_statistics_main_and_workflow",
+              "actual_verified_production_deployment",
+              "verified_artifact_provenance",
+              "current_studio_main_identity",
+              "current_remodeling_generator_identity",
+              "effective_studio_main_protection",
+              "effective_trusted_workflow_protection",
+              "approved_protected_environment",
+              "approved_github_app_installation_identity",
+              "repository_limited_token_scope",
+              "absence_of_bot_bypass_permissions",
+              "exact_approved_execution_plan_digest",
+              "current_activation_and_execution_limits"
+            ]
+          }
+        },
+        "checks": {
+          "minItems": 15,
+          "maxItems": 15,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "enum": [
+                  "approved_repository_identity",
+                  "approved_generated_field_rule",
+                  "trusted_statistics_main_and_workflow",
+                  "actual_verified_production_deployment",
+                  "verified_artifact_provenance",
+                  "current_studio_main_identity",
+                  "current_remodeling_generator_identity",
+                  "effective_studio_main_protection",
+                  "effective_trusted_workflow_protection",
+                  "approved_protected_environment",
+                  "approved_github_app_installation_identity",
+                  "repository_limited_token_scope",
+                  "absence_of_bot_bypass_permissions",
+                  "exact_approved_execution_plan_digest",
+                  "current_activation_and_execution_limits"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "PASS",
+                  "FAIL",
+                  "UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE"
+                ]
+              },
+              "detail": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "id",
+              "status",
+              "detail"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "all_required_passed",
+        "blocking_check_ids",
+        "unverifiable_check_ids",
+        "checks"
+      ],
+      "additionalProperties": false
+    },
+    "plan_digest": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "token_provider_invoked": {
+      "type": "boolean"
     },
     "evaluated_proposal_id": {
       "anyOf": [
