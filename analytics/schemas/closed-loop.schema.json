@@ -1,0 +1,397 @@
+{
+  "$id": "https://reltroner-statistics.invalid/schemas/closed-loop.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "reltroner-statistics-closed-loop.v1"
+    },
+    "policy_version": {
+      "type": "string",
+      "const": "E3-1.0.0-RS-WB-GOV-001"
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "sources": {
+      "type": "object",
+      "properties": {
+        "statistics_commit": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "production_commit_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "remodeling_commit_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      },
+      "required": [
+        "statistics_commit",
+        "production_commit_sha",
+        "remodeling_commit_sha"
+      ],
+      "additionalProperties": false
+    },
+    "boundary": {
+      "type": "object",
+      "properties": {
+        "read_only_reconciliation": {
+          "type": "boolean",
+          "const": true
+        },
+        "source_writes_performed": {
+          "type": "boolean",
+          "const": false
+        },
+        "persistent_database_used": {
+          "type": "boolean",
+          "const": false
+        },
+        "automatic_pr_mutation_performed": {
+          "type": "boolean",
+          "const": false
+        },
+        "canon_ratified": {
+          "type": "boolean",
+          "const": false
+        }
+      },
+      "required": [
+        "read_only_reconciliation",
+        "source_writes_performed",
+        "persistent_database_used",
+        "automatic_pr_mutation_performed",
+        "canon_ratified"
+      ],
+      "additionalProperties": false
+    },
+    "overall_status": {
+      "type": "string",
+      "enum": [
+        "NO_WRITE_BACK_ACTIONS_TO_RECONCILE",
+        "ALL_RECONCILED_VERIFIED",
+        "PENDING_CREATOR_REVIEW",
+        "ATTENTION_REQUIRED"
+      ]
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "receipts_inspected": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "actionable_records": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "no_write_back_actions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pending_creator_review": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "stale_or_superseded": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "closed_verified_resolved": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "closed_coverage_lost_unverified": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reopened_regression": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "partial_operation_unresolved": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "receipts_inspected",
+        "actionable_records",
+        "no_write_back_actions",
+        "pending_creator_review",
+        "stale_or_superseded",
+        "closed_verified_resolved",
+        "closed_coverage_lost_unverified",
+        "reopened_regression",
+        "partial_operation_unresolved"
+      ],
+      "additionalProperties": false
+    },
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "record_id": {
+            "type": "string",
+            "pattern": "^CLV-[0-9A-F]{12}$"
+          },
+          "source_receipt_run_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source_receipt_disposition": {
+            "type": "string",
+            "enum": [
+              "WRITE_BACK_DISABLED",
+              "NO_ELIGIBLE_PROPOSALS",
+              "PROPOSAL_STALE",
+              "POLICY_REJECTED",
+              "VERIFICATION_FAILED",
+              "CREDENTIAL_UNAVAILABLE",
+              "DUPLICATE_PR_EXISTS",
+              "DRAFT_PR_CREATED",
+              "PARTIAL_OPERATION_REQUIRES_REVIEW"
+            ]
+          },
+          "issue_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^ISS-[0-9A-F]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposal_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^PCH-[0-9A-F]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "semantic_correction_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "plan_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target_repository": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target_path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pr_number": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pr_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pr_authentic_bot_owned": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "NO_WRITE_BACK_ACTIONS_TO_RECONCILE",
+              "PENDING_CREATOR_REVIEW",
+              "STALE_OR_SUPERSEDED",
+              "CLOSED_VERIFIED_RESOLVED",
+              "CLOSED_COVERAGE_LOST_UNVERIFIED",
+              "REOPENED_REGRESSION",
+              "PARTIAL_OPERATION_UNRESOLVED"
+            ]
+          },
+          "lifecycle_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "NEW",
+                  "PERSISTENT",
+                  "CHANGED",
+                  "RESOLVED_VERIFIED",
+                  "COVERAGE_LOST",
+                  "RECLASSIFIED",
+                  "REOPENED",
+                  "BASELINE_UNAVAILABLE"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lifecycle_transition_basis": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "UNCHANGED_SNAPSHOT",
+                  "UNRELATED_SOURCE_CHANGE",
+                  "NEW_ISSUE_DETECTED",
+                  "CONFLICTING_VALUES_CHANGED",
+                  "CLASSIFICATION_CHANGED",
+                  "RULE_BEHAVIOR_CHANGE",
+                  "SOURCE_CORRECTION_VERIFIED",
+                  "SOURCE_DELETED",
+                  "DOCUMENT_RELOCATION_VERIFIED",
+                  "AMBIGUOUS_RELOCATION",
+                  "ENTITY_RECLASSIFICATION",
+                  "UNSUPPORTED_SOURCE_FORMAT",
+                  "EXTRACTION_FAILURE",
+                  "RULE_RETIRED",
+                  "EVIDENCE_INACCESSIBLE",
+                  "RE_EVALUATION_UNVERIFIED",
+                  "REOPENED_AFTER_VERIFIED_RESOLUTION",
+                  "BASELINE_MISSING_OR_INVALID"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "current_patch_proposal_still_present": {
+            "type": "boolean"
+          },
+          "verified_resolution_proven": {
+            "type": "boolean"
+          },
+          "explanation": {
+            "type": "string",
+            "minLength": 1
+          },
+          "recommended_human_action": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "record_id",
+          "source_receipt_run_id",
+          "source_receipt_disposition",
+          "issue_id",
+          "proposal_id",
+          "semantic_correction_id",
+          "plan_digest",
+          "target_repository",
+          "target_path",
+          "pr_number",
+          "pr_url",
+          "pr_authentic_bot_owned",
+          "status",
+          "lifecycle_state",
+          "lifecycle_transition_basis",
+          "current_patch_proposal_still_present",
+          "verified_resolution_proven",
+          "explanation",
+          "recommended_human_action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "limitations": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "semantic_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "required": [
+    "schema_version",
+    "policy_version",
+    "generated_at",
+    "sources",
+    "boundary",
+    "overall_status",
+    "summary",
+    "records",
+    "limitations",
+    "semantic_digest"
+  ],
+  "additionalProperties": false
+}

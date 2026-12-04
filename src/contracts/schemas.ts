@@ -49,6 +49,12 @@ import {
   SUPPORTED_PATCH_RULE_IDS,
 } from '../domain/patch-proposal.ts';
 import {
+  CLOSED_LOOP_OVERALL_STATUSES,
+  CLOSED_LOOP_POLICY_VERSION,
+  CLOSED_LOOP_RECORD_STATUSES,
+  CLOSED_LOOP_SCHEMA,
+} from '../domain/closed-loop.ts';
+import {
   WRITE_BACK_ACTIVATION_VARIABLE,
   WRITE_BACK_DISPOSITIONS,
   WRITE_BACK_POLICY_VERSION,
@@ -1478,6 +1484,78 @@ export const WriteBackExecutionReceiptSchema = z.object({
   'Disabled or empty-proposal executions must NEVER invoke the privileged token provider',
 );
 
+const closedLoopRecordId = z.string().regex(/^CLV-[0-9A-F]{12}$/);
+
+export const ClosedLoopRecordSchema = z.object({
+  record_id: closedLoopRecordId,
+  source_receipt_run_id: z.string().min(1),
+  source_receipt_disposition: z.enum(WRITE_BACK_DISPOSITIONS),
+  issue_id: issueId.nullable(),
+  proposal_id: proposalPatchId.nullable(),
+  semantic_correction_id: sha256.nullable(),
+  plan_digest: sha256.nullable(),
+  target_repository: z.string().min(1).nullable(),
+  target_path: z.string().min(1).nullable(),
+  pr_number: z.number().int().positive().nullable(),
+  pr_url: z.string().min(1).nullable(),
+  pr_authentic_bot_owned: z.boolean(),
+  status: z.enum(CLOSED_LOOP_RECORD_STATUSES),
+  lifecycle_state: z.enum(FINDING_LIFECYCLE_STATES).nullable(),
+  lifecycle_transition_basis: z.enum(LIFECYCLE_TRANSITION_BASES).nullable(),
+  current_patch_proposal_still_present: z.boolean(),
+  verified_resolution_proven: z.boolean(),
+  explanation: z.string().min(1),
+  recommended_human_action: z.string().min(1),
+}).refine(
+  (r) => r.verified_resolution_proven === (r.status === 'CLOSED_VERIFIED_RESOLVED'),
+  'verified_resolution_proven must be true exclusively for CLOSED_VERIFIED_RESOLVED',
+);
+
+export const ClosedLoopVerificationArtifactSchema = z.object({
+  schema_version: z.literal(CLOSED_LOOP_SCHEMA),
+  policy_version: z.literal(CLOSED_LOOP_POLICY_VERSION),
+  generated_at: z.string(),
+  sources: z.object({
+    statistics_commit: sha.nullable(),
+    production_commit_sha: sha,
+    remodeling_commit_sha: sha,
+  }),
+  boundary: z.object({
+    read_only_reconciliation: z.literal(true),
+    source_writes_performed: z.literal(false),
+    persistent_database_used: z.literal(false),
+    automatic_pr_mutation_performed: z.literal(false),
+    canon_ratified: z.literal(false),
+  }),
+  overall_status: z.enum(CLOSED_LOOP_OVERALL_STATUSES),
+  summary: z.object({
+    receipts_inspected: z.number().int().nonnegative(),
+    actionable_records: z.number().int().nonnegative(),
+    no_write_back_actions: z.number().int().nonnegative(),
+    pending_creator_review: z.number().int().nonnegative(),
+    stale_or_superseded: z.number().int().nonnegative(),
+    closed_verified_resolved: z.number().int().nonnegative(),
+    closed_coverage_lost_unverified: z.number().int().nonnegative(),
+    reopened_regression: z.number().int().nonnegative(),
+    partial_operation_unresolved: z.number().int().nonnegative(),
+  }),
+  records: z.array(ClosedLoopRecordSchema),
+  limitations: z.array(z.string().min(1)).min(1),
+  semantic_digest: sha256,
+}).refine(
+  (a) =>
+    a.summary.receipts_inspected === a.records.length
+    && a.summary.no_write_back_actions === a.records.filter((r) => r.status === 'NO_WRITE_BACK_ACTIONS_TO_RECONCILE').length
+    && a.summary.pending_creator_review === a.records.filter((r) => r.status === 'PENDING_CREATOR_REVIEW').length
+    && a.summary.stale_or_superseded === a.records.filter((r) => r.status === 'STALE_OR_SUPERSEDED').length
+    && a.summary.closed_verified_resolved === a.records.filter((r) => r.status === 'CLOSED_VERIFIED_RESOLVED').length
+    && a.summary.closed_coverage_lost_unverified === a.records.filter((r) => r.status === 'CLOSED_COVERAGE_LOST_UNVERIFIED').length
+    && a.summary.reopened_regression === a.records.filter((r) => r.status === 'REOPENED_REGRESSION').length
+    && a.summary.partial_operation_unresolved === a.records.filter((r) => r.status === 'PARTIAL_OPERATION_UNRESOLVED').length
+    && a.summary.actionable_records === a.records.length - a.summary.no_write_back_actions,
+  'closed-loop summary counts must match record statuses',
+);
+
 export const JSON_SCHEMA_EXPORTS = Object.freeze({
   'audit.schema.json': AuditSchema,
   'observations.schema.json': StatisticsDatasetSchema,
@@ -1491,6 +1569,7 @@ export const JSON_SCHEMA_EXPORTS = Object.freeze({
   'remediation.schema.json': RemediationEvidenceArtifactSchema,
   'patch-proposals.schema.json': PatchProposalArtifactSchema,
   'write-back-receipt.schema.json': WriteBackExecutionReceiptSchema,
+  'closed-loop.schema.json': ClosedLoopVerificationArtifactSchema,
   'decisions.schema.json': DecisionArtifactSchema,
   'composition.schema.json': CompositionSchema,
   'page-context.schema.json': PageContextSchema,

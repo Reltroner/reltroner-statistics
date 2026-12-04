@@ -330,6 +330,22 @@ export {
   type WriteBackTokenProvider,
 } from '../../domain/write-back.ts';
 export {
+  reconcileClosedLoopVerification,
+  renderClosedLoopSummaryMarkdown,
+  type ReconcileClosedLoopInput,
+} from './closed-loop.ts';
+export {
+  CLOSED_LOOP_OVERALL_STATUSES,
+  CLOSED_LOOP_POLICY_VERSION,
+  CLOSED_LOOP_RECORD_STATUSES,
+  CLOSED_LOOP_SCHEMA,
+  type ClosedLoopOverallStatus,
+  type ClosedLoopPullRequestSnapshot,
+  type ClosedLoopRecord,
+  type ClosedLoopRecordStatus,
+  type ClosedLoopVerificationArtifact,
+} from '../../domain/closed-loop.ts';
+export {
   SOURCE_DEFINED_GENERATED_FIELD_RULES,
   resolveSourceDefinedGeneratedRule,
   type SourceDefinedGeneratedFieldRule,
