@@ -1,0 +1,557 @@
+{
+  "$id": "https://reltroner-statistics.invalid/schemas/patch-proposals.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "reltroner-statistics-patch-proposals.v1"
+    },
+    "rules_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "sources": {
+      "type": "object",
+      "properties": {
+        "production_commit_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "remodeling_commit_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      },
+      "required": [
+        "production_commit_sha",
+        "remodeling_commit_sha"
+      ],
+      "additionalProperties": false
+    },
+    "write_back_boundary": {
+      "type": "object",
+      "properties": {
+        "dry_run_only": {
+          "type": "boolean",
+          "const": true
+        },
+        "source_writes_enabled": {
+          "type": "boolean",
+          "const": false
+        },
+        "automated_pr_creation_enabled": {
+          "type": "boolean",
+          "const": false
+        },
+        "write_credentials_required": {
+          "type": "boolean",
+          "const": false
+        },
+        "phase_e1_scope": {
+          "type": "string",
+          "const": "DRY_RUN_VERIFIED_PROPOSALS_ONLY"
+        },
+        "phase_e2_pr_automation": {
+          "type": "string",
+          "const": "NOT_IMPLEMENTED_DEFERRED"
+        },
+        "phase_e3_canon_ratification": {
+          "type": "string",
+          "const": "NOT_IMPLEMENTED_DEFERRED"
+        }
+      },
+      "required": [
+        "dry_run_only",
+        "source_writes_enabled",
+        "automated_pr_creation_enabled",
+        "write_credentials_required",
+        "phase_e1_scope",
+        "phase_e2_pr_automation",
+        "phase_e3_canon_ratification"
+      ],
+      "additionalProperties": false
+    },
+    "supported_rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "patch_rule_id": {
+            "type": "string",
+            "enum": [
+              "PROFILE_ANCESTRY_DERIVED_HEADCOUNT",
+              "PROFILE_HABITAT_DERIVED_RESIDENTS",
+              "PROFILE_SURFACE_DERIVED_AREA",
+              "NCCM_SPATIAL_KNOWN_AREA_SUM"
+            ]
+          },
+          "applicable_rule_prefix": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source_defined_owner": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target_field_scope": {
+            "type": "string",
+            "minLength": 1
+          },
+          "authoritative_input_sources": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "formula": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "patch_rule_id",
+          "applicable_rule_prefix",
+          "source_defined_owner",
+          "target_field_scope",
+          "authoritative_input_sources",
+          "formula"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "total_bundles_inspected": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "eligible_bundles_evaluated": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "verified_proposals": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "rejected_candidates": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "empty_proposal_set_valid": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "total_bundles_inspected",
+        "eligible_bundles_evaluated",
+        "verified_proposals",
+        "rejected_candidates",
+        "empty_proposal_set_valid"
+      ],
+      "additionalProperties": false
+    },
+    "proposals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "proposal_id": {
+            "type": "string",
+            "pattern": "^PCH-[0-9A-F]{12}$"
+          },
+          "source_bundle_id": {
+            "type": "string",
+            "pattern": "^REM-[0-9A-F]{12}$"
+          },
+          "issue_id": {
+            "type": "string",
+            "pattern": "^ISS-[0-9A-F]{12}$"
+          },
+          "evidence_revision": {
+            "type": "string",
+            "pattern": "^EVR-[0-9A-F]{12}$"
+          },
+          "target_repository": {
+            "type": "string",
+            "const": "Reltroner/reltroner-studio"
+          },
+          "target_commit_sha": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$"
+          },
+          "target_path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_original_blob_sha": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$"
+          },
+          "field_locator": {
+            "type": "string",
+            "minLength": 1
+          },
+          "original_value": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "number"
+              },
+              "value": {
+                "type": "number"
+              },
+              "raw_text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "unit": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "type",
+              "value",
+              "raw_text",
+              "unit"
+            ],
+            "additionalProperties": false
+          },
+          "replacement_value": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "number"
+              },
+              "value": {
+                "type": "number"
+              },
+              "raw_text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "unit": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "type",
+              "value",
+              "raw_text",
+              "unit"
+            ],
+            "additionalProperties": false
+          },
+          "applicable_rule": {
+            "type": "string",
+            "minLength": 1
+          },
+          "patch_rule_id": {
+            "type": "string",
+            "enum": [
+              "PROFILE_ANCESTRY_DERIVED_HEADCOUNT",
+              "PROFILE_HABITAT_DERIVED_RESIDENTS",
+              "PROFILE_SURFACE_DERIVED_AREA",
+              "NCCM_SPATIAL_KNOWN_AREA_SUM"
+            ]
+          },
+          "source_defined_owner": {
+            "type": "string",
+            "minLength": 1
+          },
+          "authoritative_inputs": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "locator": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "commit_sha": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}$"
+                },
+                "blob_sha": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}$"
+                },
+                "value": {
+                  "type": "number"
+                },
+                "unit": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "label",
+                "path",
+                "locator",
+                "commit_sha",
+                "blob_sha",
+                "value",
+                "unit"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "proposed_diff": {
+            "type": "string",
+            "minLength": 1
+          },
+          "validation_plan": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "dry_run_verification": {
+            "type": "object",
+            "properties": {
+              "simulated_only": {
+                "type": "boolean",
+                "const": true
+              },
+              "simulated_commit_not_published": {
+                "type": "boolean",
+                "const": true
+              },
+              "simulated_overlay_blob_sha": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              },
+              "target_blob_matched": {
+                "type": "boolean",
+                "const": true
+              },
+              "field_only_changed": {
+                "type": "boolean",
+                "const": true
+              },
+              "unrelated_bytes_preserved": {
+                "type": "boolean",
+                "const": true
+              },
+              "source_structure_valid": {
+                "type": "boolean",
+                "const": true
+              },
+              "reextracted_value_matches": {
+                "type": "boolean",
+                "const": true
+              },
+              "invariant_before": {
+                "type": "string",
+                "const": "EXECUTED_FAIL"
+              },
+              "invariant_after": {
+                "type": "string",
+                "const": "EXECUTED_PASS"
+              },
+              "issue_resolved_verified": {
+                "type": "boolean",
+                "const": true
+              },
+              "new_verified_contradictions": {
+                "type": "number",
+                "const": 0
+              },
+              "idempotent_second_pass_proposals": {
+                "type": "number",
+                "const": 0
+              },
+              "deterministic": {
+                "type": "boolean",
+                "const": true
+              },
+              "simulation_disclaimer": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "simulated_only",
+              "simulated_commit_not_published",
+              "simulated_overlay_blob_sha",
+              "target_blob_matched",
+              "field_only_changed",
+              "unrelated_bytes_preserved",
+              "source_structure_valid",
+              "reextracted_value_matches",
+              "invariant_before",
+              "invariant_after",
+              "issue_resolved_verified",
+              "new_verified_contradictions",
+              "idempotent_second_pass_proposals",
+              "deterministic",
+              "simulation_disclaimer"
+            ],
+            "additionalProperties": false
+          },
+          "write_back_status": {
+            "type": "object",
+            "properties": {
+              "dry_run_only": {
+                "type": "boolean",
+                "const": true
+              },
+              "source_writes_enabled": {
+                "type": "boolean",
+                "const": false
+              },
+              "patch_applied_to_source": {
+                "type": "boolean",
+                "const": false
+              },
+              "automated_pr_created": {
+                "type": "boolean",
+                "const": false
+              },
+              "write_credentials_present": {
+                "type": "boolean",
+                "const": false
+              },
+              "canon_ratified": {
+                "type": "boolean",
+                "const": false
+              }
+            },
+            "required": [
+              "dry_run_only",
+              "source_writes_enabled",
+              "patch_applied_to_source",
+              "automated_pr_created",
+              "write_credentials_present",
+              "canon_ratified"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "proposal_id",
+          "source_bundle_id",
+          "issue_id",
+          "evidence_revision",
+          "target_repository",
+          "target_commit_sha",
+          "target_path",
+          "expected_original_blob_sha",
+          "field_locator",
+          "original_value",
+          "replacement_value",
+          "applicable_rule",
+          "patch_rule_id",
+          "source_defined_owner",
+          "authoritative_inputs",
+          "proposed_diff",
+          "validation_plan",
+          "dry_run_verification",
+          "write_back_status"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "rejected_candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source_bundle_id": {
+            "type": "string",
+            "pattern": "^REM-[0-9A-F]{12}$"
+          },
+          "issue_id": {
+            "type": "string",
+            "pattern": "^ISS-[0-9A-F]{12}$"
+          },
+          "applicable_rule": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason_code": {
+            "type": "string",
+            "enum": [
+              "NOT_DETERMINISTIC_ELIGIBLE",
+              "CREATOR_DECISION_REQUIRED",
+              "INTENTIONAL_AMBIGUITY",
+              "REMODELING_PROPOSAL_DIVERGENCE",
+              "FORGED_BUNDLE_FLAG",
+              "STALE_SOURCE_OR_BLOB",
+              "STALE_EVIDENCE_REVISION",
+              "COVERAGE_LOST_INELIGIBLE",
+              "UNSUPPORTED_FIELD_LOCATOR",
+              "AMBIGUOUS_INPUT_OUTPUT_DIRECTION",
+              "RATIFIED_INPUT_MISMATCH",
+              "ROUND_TRIP_NEW_CONTRADICTION",
+              "ROUND_TRIP_INVARIANT_NOT_RESOLVED",
+              "ROUND_TRIP_NOT_IDEMPOTENT",
+              "UNSUPPORTED_RULE"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "source_bundle_id",
+          "issue_id",
+          "applicable_rule",
+          "reason_code",
+          "detail"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "semantic_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "required": [
+    "schema_version",
+    "rules_version",
+    "generated_at",
+    "sources",
+    "write_back_boundary",
+    "supported_rules",
+    "summary",
+    "proposals",
+    "rejected_candidates",
+    "limitations",
+    "semantic_digest"
+  ],
+  "additionalProperties": false
+}

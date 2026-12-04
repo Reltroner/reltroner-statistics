@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { readLastKnownGoodManifest, writePipelineDiagnosticReport } from '../../src/adapters/diagnostic-writer.ts';
+import { promoteStagingArtifacts, readLastKnownGoodManifest, writePipelineDiagnosticReport } from '../../src/adapters/diagnostic-writer.ts';
 import { offlineDeployment } from '../../src/adapters/deployment.ts';
 import { fixtureSnapshot } from '../../src/adapters/fixture-snapshot.ts';
 import {
@@ -33,7 +33,7 @@ import {
   verifyCreativeEvidence,
   type LifecycleSnapshotInput,
 } from '../../src/engine/creative-intelligence/index.ts';
-import { buildDiagnosticReport, renderDiagnosticMarkdownSummary, sanitizeDiagnosticText } from '../../src/engine/diagnostics.ts';
+import { buildDiagnosticReport, formatSanitizedErrorMessage, renderDiagnosticMarkdownSummary, sanitizeDiagnosticText } from '../../src/engine/diagnostics.ts';
 import { sha256Hex } from '../../src/engine/git-objects.ts';
 import { buildKnowledgeGraph } from '../../src/engine/graph-builder.ts';
 import { extractStatistics, NCCM_DATASET_PATH } from '../../src/engine/observations.ts';
@@ -615,14 +615,25 @@ test('D6-11: stale publication candidate remains blocked and classifies as STALE
   assert.equal(report.publication_eligibility, 'BLOCKED_FOR_PUBLICATION');
 });
 
-// ------------------------------------------------------------------ 12. Deterministic derived-value discrepancy produces eligible evidence bundle
-test('D6-12: deterministic derived-value discrepancy produces DETERMINISTIC_GENERATED_DATA_DISCREPANCY bundle without patch generation', async () => {
-  const brokenSdi = nccmFixture();
-  brokenSdi.schema_version = 'NCCM-V6.5';
-  // Components 0.97*0.6 + 0.99*0.4 = 0.978; set reported composite SDI to 0.65 to trigger nccm-sdi-components single-record invariant
-  brokenSdi.countries_14[0]!.sdi = 0.65;
+function makeSpatialRollupDiscrepancyFixture(knownArea = 170, unallocated = 312) {
+  const nccm = nccmFixture() as ReturnType<typeof nccmFixture> & {
+    spatial_volumetric_canon?: Record<string, unknown>;
+  };
+  nccm.schema_version = 'NCCM-V6.5';
+  // Assigned countries_14 land areas: Alpha=100, Beluftner=88 (Gamma=null) => computed sum = 188; planet=500.
+  nccm.spatial_volumetric_canon = {
+    status: 'C_creator_ratified_2026-11-01',
+    terrestrial_known_area_million_km2: knownArea,
+    unallocated_terrestrial_envelope_million_km2: unallocated,
+  };
+  return nccm;
+}
 
-  const world = await buildWorld({ nccmOverride: brokenSdi });
+// ------------------------------------------------------------------ 12. Deterministic derived-value discrepancy produces eligible evidence bundle
+test('D6-12: deterministic source-defined generated-data discrepancy produces DETERMINISTIC_GENERATED_DATA_DISCREPANCY bundle without patch generation', async () => {
+  const brokenRollup = makeSpatialRollupDiscrepancyFixture(170, 312);
+
+  const world = await buildWorld({ nccmOverride: brokenRollup });
   const remediation = buildRemediationEvidenceArtifact({
     creative: world.creative,
     graph: world.graph,
@@ -631,15 +642,15 @@ test('D6-12: deterministic derived-value discrepancy produces DETERMINISTIC_GENE
   });
   RemediationEvidenceArtifactSchema.parse(remediation);
 
-  const bundle = remediation.bundles.find((b) => b.applicable_rule.startsWith('nccm-sdi-components:'));
-  assert.ok(bundle, 'Expected remediation bundle for nccm-sdi-components discrepancy');
+  const bundle = remediation.bundles.find((b) => b.applicable_rule === 'nccm-spatial-known-area-sum');
+  assert.ok(bundle, 'Expected remediation bundle for nccm-spatial-known-area-sum discrepancy');
   assert.equal(bundle.eligibility, 'DETERMINISTIC_GENERATED_DATA_DISCREPANCY');
   assert.equal(bundle.deterministic_candidate, true);
   assert.equal(bundle.requires_creator_decision, false);
   assert.equal(bundle.patch_generated, false);
   assert.equal(bundle.source_write_performed, false);
   assert.equal(bundle.auto_remediation_authorized, false);
-  assert.ok(bundle.source_locators.length >= 1);
+  assert.ok(bundle.source_locators.length >= 2);
   assert.ok(bundle.required_post_correction_verification.length >= 1);
   assert.ok(remediation.summary.deterministic_generated_data_discrepancies >= 1);
 });
@@ -731,62 +742,63 @@ test('D6-15: remodeling proposal divergence classifies as REMODELING_PROPOSAL_DI
 
 // ------------------------------------------------------------------ 16. Coverage-lost issue is not automatically remediable
 test('D6-16: COVERAGE_LOST issue is excluded from automatic remediation eligibility and rejected by freshness validation', async () => {
-  const brokenSdi = nccmFixture();
-  brokenSdi.schema_version = 'NCCM-V6.5';
-  brokenSdi.countries_14[0]!.sdi = 0.65;
-  const w1 = await buildWorld({ prodSha: SHA_P1, nccmOverride: brokenSdi });
+  const brokenRollup = makeSpatialRollupDiscrepancyFixture(170, 312);
+  const w1 = await buildWorld({ prodSha: SHA_P1, nccmOverride: brokenRollup });
   const r1 = buildRemediationEvidenceArtifact({ creative: w1.creative, graph: w1.graph, lifecycle: null });
-  const sdiBundle = r1.bundles.find((b) => b.applicable_rule.startsWith('nccm-sdi-components:'));
-  assert.ok(sdiBundle, 'Expected eligible SDI bundle in baseline');
-  assert.equal(sdiBundle.deterministic_candidate, true);
+  const rollupBundle = r1.bundles.find((b) => b.applicable_rule === 'nccm-spatial-known-area-sum');
+  assert.ok(rollupBundle, 'Expected eligible spatial known-area rollup bundle in baseline');
+  assert.equal(rollupBundle.deterministic_candidate, true);
 
-  // In snapshot 2, SDI is removed/null so the invariant cannot execute (MISSING_OPERAND -> COVERAGE_LOST, NOT RESOLVED_VERIFIED!)
-  const missingSdi = nccmFixture();
-  missingSdi.schema_version = 'NCCM-V6.5';
-  (missingSdi.countries_14[0] as unknown as Record<string, unknown>).sdi = null;
-  const w2 = await buildWorld({ prodSha: SHA_P2, nccmOverride: missingSdi });
+  // In snapshot 2, spatial_volumetric_canon.terrestrial_known_area_million_km2 becomes null -> MISSING_OPERAND -> COVERAGE_LOST!
+  const missingRollup = makeSpatialRollupDiscrepancyFixture(170, 312);
+  missingRollup.spatial_volumetric_canon!.terrestrial_known_area_million_km2 = null;
+  const w2 = await buildWorld({ prodSha: SHA_P2, nccmOverride: missingRollup });
   const lc2 = computeFindingLifecycle({
     current: w2.snapInput,
     baseline: w1.snapInput,
     generated_at: w2.audit.generated_at,
   });
   FindingLifecycleArtifactSchema.parse(lc2);
-  const lostTransition = lc2.transitions.find((t) => t.previous_issue_id === sdiBundle.issue_id && t.state === 'COVERAGE_LOST');
-  assert.ok(lostTransition, 'Expected COVERAGE_LOST transition when SDI operand becomes missing');
+  const lostTransition = lc2.transitions.find((t) => t.previous_issue_id === rollupBundle.issue_id && t.state === 'COVERAGE_LOST');
+  assert.ok(lostTransition, 'Expected COVERAGE_LOST transition when terrestrial_known_area_million_km2 becomes null');
 
   const r2 = buildRemediationEvidenceArtifact({ creative: w2.creative, graph: w2.graph, lifecycle: lc2 });
   RemediationEvidenceArtifactSchema.parse(r2);
-  assert.equal(r2.bundles.some((b) => b.issue_id === sdiBundle.issue_id), false);
-  const excluded = r2.coverage_lost_exclusions.find((e) => e.issue_id === sdiBundle.issue_id);
+  assert.equal(r2.bundles.some((b) => b.issue_id === rollupBundle.issue_id), false);
+  const excluded = r2.coverage_lost_exclusions.find((e) => e.issue_id === rollupBundle.issue_id);
   assert.ok(excluded, 'COVERAGE_LOST issue must appear in coverage_lost_exclusions');
   assert.equal(r2.summary.coverage_lost_excluded, r2.coverage_lost_exclusions.length);
 
   // Prior bundle freshness check against w2+lc2 must reject as COVERAGE_LOST_INELIGIBLE
   const fresh = validateRemediationBundleFreshness(
     {
-      ...sdiBundle,
-      source_locators: sdiBundle.source_locators.map((l) => ({ ...l, commit_sha: SHA_P2 })),
+      ...rollupBundle,
+      source_locators: rollupBundle.source_locators.map((l) => ({ ...l, commit_sha: SHA_P2 })),
     },
     w2.creative,
     lc2,
   );
   assert.equal(fresh.valid, false);
+  assert.equal(fresh.evidence_fresh, false);
+  assert.equal(fresh.deterministic_eligible, false);
+  assert.equal(fresh.write_authorized, false);
   assert.equal(fresh.status, 'COVERAGE_LOST_INELIGIBLE');
 });
 
 // ------------------------------------------------------------------ 17. Stale evidence revision invalidates eligibility
 test('D6-17: stale evidence_revision or source commit mismatch invalidates remediation bundle freshness', async () => {
-  const brokenSdi1 = nccmFixture();
-  brokenSdi1.schema_version = 'NCCM-V6.5';
-  brokenSdi1.countries_14[0]!.sdi = 0.65;
-  const w1 = await buildWorld({ prodSha: SHA_P1, nccmOverride: brokenSdi1 });
+  const brokenRollup1 = makeSpatialRollupDiscrepancyFixture(170, 312);
+  const w1 = await buildWorld({ prodSha: SHA_P1, nccmOverride: brokenRollup1 });
   const r1 = buildRemediationEvidenceArtifact({ creative: w1.creative, graph: w1.graph, lifecycle: null });
-  const bundle1 = r1.bundles.find((b) => b.applicable_rule.startsWith('nccm-sdi-components:'))!;
+  const bundle1 = r1.bundles.find((b) => b.applicable_rule === 'nccm-spatial-known-area-sum')!;
   assert.ok(bundle1);
 
   // Fresh against exact same creative artifact
   const exactFresh = validateRemediationBundleFreshness(bundle1, w1.creative, null);
   assert.equal(exactFresh.valid, true);
+  assert.equal(exactFresh.evidence_fresh, true);
+  assert.equal(exactFresh.deterministic_eligible, true);
+  assert.equal(exactFresh.write_authorized, false);
   assert.equal(exactFresh.status, 'FRESH_ELIGIBLE');
 
   // Same issue_id, same commit, but evidence_revision changed -> STALE_EVIDENCE_REVISION
@@ -796,10 +808,8 @@ test('D6-17: stale evidence_revision or source commit mismatch invalidates remed
   assert.equal(staleRev.status, 'STALE_EVIDENCE_REVISION');
 
   // Different pinned production commit -> SOURCE_COMMIT_MISMATCH
-  const brokenSdi2 = nccmFixture();
-  brokenSdi2.schema_version = 'NCCM-V6.5';
-  brokenSdi2.countries_14[0]!.sdi = 0.62;
-  const w2 = await buildWorld({ prodSha: SHA_P2, nccmOverride: brokenSdi2 });
+  const brokenRollup2 = makeSpatialRollupDiscrepancyFixture(165, 312);
+  const w2 = await buildWorld({ prodSha: SHA_P2, nccmOverride: brokenRollup2 });
   const commitMismatch = validateRemediationBundleFreshness(bundle1, w2.creative, null);
   assert.equal(commitMismatch.valid, false);
   assert.equal(commitMismatch.status, 'SOURCE_COMMIT_MISMATCH');
@@ -807,10 +817,8 @@ test('D6-17: stale evidence_revision or source commit mismatch invalidates remed
 
 // ------------------------------------------------------------------ 18. Unsupported transitive dependency inference remains excluded
 test('D6-18: bounded dependency impact separates verified 1-hop dependencies from 2-hop potential nodes and excludes MENTIONS/CANDIDATE edges', async () => {
-  const brokenSdi = nccmFixture();
-  brokenSdi.schema_version = 'NCCM-V6.5';
-  brokenSdi.countries_14[0]!.sdi = 0.65;
-  const world = await buildWorld({ nccmOverride: brokenSdi });
+  const brokenRollup = makeSpatialRollupDiscrepancyFixture(170, 312);
+  const world = await buildWorld({ nccmOverride: brokenRollup });
 
   const syntheticGraph: KnowledgeGraph = {
     ...world.graph,
@@ -822,10 +830,10 @@ test('D6-18: bounded dependency impact separates verified 1-hop dependencies fro
       { id: 'document:candidate-only', type: 'document', label: 'Candidate Only Doc', side: 'production', group: null, attrs: {} },
     ],
     edges: [
-      { id: 'edge:hop1', source: 'entity:country:alpha', target: 'document:hop1-verified', type: 'DEPENDS_ON', status: 'VERIFIED', side: 'production', evidence: 'verified 1-hop dependency' },
+      { id: 'edge:hop1', source: 'nar:world:asthortera', target: 'document:hop1-verified', type: 'DEPENDS_ON', status: 'VERIFIED', side: 'production', evidence: 'verified 1-hop dependency' },
       { id: 'edge:hop2', source: 'document:hop1-verified', target: 'document:hop2-potential', type: 'DEPENDS_ON', status: 'VERIFIED', side: 'production', evidence: 'verified 2-hop dependency' },
-      { id: 'edge:mentions', source: 'entity:country:alpha', target: 'document:mentioned-only', type: 'MENTIONS', status: 'VERIFIED', side: 'production', evidence: 'co-occurrence mention only' },
-      { id: 'edge:candidate', source: 'entity:country:alpha', target: 'document:candidate-only', type: 'DEPENDS_ON', status: 'CANDIDATE', side: 'production', evidence: 'unverified candidate edge' },
+      { id: 'edge:mentions', source: 'nar:world:asthortera', target: 'document:mentioned-only', type: 'MENTIONS', status: 'VERIFIED', side: 'production', evidence: 'co-occurrence mention only' },
+      { id: 'edge:candidate', source: 'nar:world:asthortera', target: 'document:candidate-only', type: 'DEPENDS_ON', status: 'CANDIDATE', side: 'production', evidence: 'unverified candidate edge' },
     ],
   };
 
@@ -836,7 +844,7 @@ test('D6-18: bounded dependency impact separates verified 1-hop dependencies fro
   });
   RemediationEvidenceArtifactSchema.parse(remediation);
 
-  const bundle = remediation.bundles.find((b) => b.applicable_rule.startsWith('nccm-sdi-components:'))!;
+  const bundle = remediation.bundles.find((b) => b.applicable_rule === 'nccm-spatial-known-area-sum')!;
   assert.ok(bundle);
   assert.deepEqual(
     bundle.dependency_impact.explicit_verified_dependencies.map((e) => e.target_id),
@@ -892,6 +900,7 @@ test('D6-20: diagnostic and remediation modules remain strictly read-only with z
     path.join(ROOT, 'src', 'engine', 'diagnostics.ts'),
     path.join(ROOT, 'src', 'engine', 'creative-intelligence', 'remediation.ts'),
     path.join(ROOT, 'src', 'adapters', 'diagnostic-writer.ts'),
+    path.join(ROOT, 'scripts', 'emit-diagnostic.ts'),
   ];
   const forbiddenWritePatterns = [
     /\bgit\s+(?:commit|push|add|checkout|apply)\b/i,
@@ -905,4 +914,441 @@ test('D6-20: diagnostic and remediation modules remain strictly read-only with z
       assert.equal(pat.test(src), false, `${path.basename(filePath)} must not contain source-write pattern ${pat}`);
     }
   }
+});
+
+// ------------------------------------------------------------------ 21–32. Slice 11 D.6 Acceptance Hardening Tests (§9)
+
+test('D6-21: runtime-generated synthetic credential fixtures exercise nested Error.cause and AggregateError sanitization', () => {
+  const synInnerTok = ['ghp', 'ef56'.repeat(9)].join('_');
+  const synOuterBearer = ['nested', 'bearer', 'fixture', '445566'].join('_');
+  const innerErr = new Error(`Upstream denied token ${synInnerTok}`);
+  const agg = new AggregateError([innerErr], `Request failed with Bearer ${synOuterBearer}`);
+  const outer = new Error('Pipeline stage aborted', { cause: agg });
+
+  const formatted = formatSanitizedErrorMessage(outer);
+  assert.equal(formatted.includes(synInnerTok), false);
+  assert.equal(formatted.includes(synOuterBearer), false);
+  assert.match(formatted, /\[REDACTED_GITHUB_TOKEN\]/);
+  assert.match(formatted, /Bearer \[REDACTED\]/);
+  assert.match(formatted, /Pipeline stage aborted/);
+});
+
+test('D6-22: standalone Basic authorization strings without Authorization header prefix never leak in diagnostics', () => {
+  const synBasicPayload = Buffer.from(['synthetic-user', 'synthetic-secret-value'].join(':'), 'utf8').toString('base64');
+  const rawErr = `Upstream rejected credential Basic ${synBasicPayload} during snapshot fetch`;
+  const report = buildDiagnosticReport({
+    run_id: 'd6-test-22',
+    generated_at: '2026-12-04T00:00:00Z',
+    statistics_commit: SHA_S1,
+    attempted_sources: { production_sha: SHA_P1, remodeling_sha: SHA_R1 },
+    last_verified_sources: { production_sha: null, remodeling_sha: null, manifest_sha256: null, verified_at: null },
+    failure_stage: 'ingest',
+    error: new Error(rawErr),
+    local_artifacts_intact: false,
+    local_manifest_sha256: null,
+  });
+  const combined = `${JSON.stringify(report)}\n${renderDiagnosticMarkdownSummary(report)}`;
+  assert.equal(combined.includes(synBasicPayload), false);
+  assert.match(report.sanitized_explanation, /Basic \[REDACTED\]/);
+  assert.equal(report.last_known_good_preserved.production_deployment_verification, 'NOT_INDEPENDENTLY_VERIFIED_LOCAL_FAILURE_ONLY');
+});
+
+test('D6-23: quoted, multiline, and truncated PEM synthetic credentials are sanitized cleanly', () => {
+  const qSecret = ['quoted', 'multi', 'secret', '9911'].join('_');
+  const sqSecret = ['single', 'quoted', 'pw', '8822'].join('_');
+  const mlSecretLine2 = ['multiline', 'secret', 'part2', '7733'].join('_');
+  const truncPemPayload = 'SYNTHETIC_TRUNCATED_KEY_BODY_000011112222';
+  const raw = [
+    ['API_KEY', `"${qSecret} with spaces"`].join('='),
+    ['PASSWORD', `'${sqSecret}'`].join('='),
+    ['SECRET', `"line1\n${mlSecretLine2}"`].join('='),
+    `${['-----BEGIN', 'PRIVATE KEY-----'].join(' ')}\n${truncPemPayload}`,
+  ].join('\n');
+
+  const sanitized = sanitizeDiagnosticText(raw);
+  for (const needle of [qSecret, sqSecret, mlSecretLine2, truncPemPayload]) {
+    assert.equal(sanitized.includes(needle), false, `Quoted/multiline/truncated fixture must not leak (len=${needle.length})`);
+  }
+  assert.match(sanitized, /API_KEY=\[REDACTED\]/);
+  assert.match(sanitized, /PASSWORD=\[REDACTED\]/);
+  assert.match(sanitized, /SECRET=\[REDACTED\]/);
+  assert.match(sanitized, /\[REDACTED_PRIVATE_KEY\]/);
+});
+
+test('D6-24: subprocess failure logging sanitizes synthetic credentials while preserving useful failure details', () => {
+  const synPySecret = ['cf', 'py', 'fixture', 'tok', '12345'].join('_');
+  const synUrlAuth = [
+    ['py', 'user'].join('-'),
+    ['py', 'pass'].join('-'),
+  ].join(':');
+  const synPyUrl = ['https://', synUrlAuth, '@example.invalid'].join('');
+  const synPyEnvAssign = ['CLOUDFLARE_API_TOKEN', `"${synPySecret}"`].join('=');
+  const rawSubprocessStderr = [
+    'Traceback (most recent call last):',
+    '  File "reltroner_analytics/cli.py", line 42, in main',
+    `RuntimeError: Failed connecting to ${synPyUrl} with ${synPyEnvAssign}`,
+  ].join('\n');
+
+  const sanitized = sanitizeDiagnosticText(rawSubprocessStderr, 1500);
+  assert.equal(sanitized.includes(synPySecret), false);
+  assert.equal(sanitized.includes(synUrlAuth), false);
+  assert.match(sanitized, /RuntimeError: Failed connecting to https:\/\/\[REDACTED\]@example\.invalid/);
+  assert.match(sanitized, /CLOUDFLARE_API_TOKEN=\[REDACTED\]/);
+
+  // Verify scripts/pipeline.ts routes Python stdout/stderr and diagnostic-emission errors through sanitization
+  const pipelineSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'pipeline.ts'), 'utf8');
+  assert.match(pipelineSrc, /sanitizeDiagnosticText\(`\$\{res\.stdout/);
+  assert.match(pipelineSrc, /sanitizeDiagnosticText\(`\$\{figures\.stdout/);
+  assert.match(pipelineSrc, /formatSanitizedErrorMessage\(diagErr/);
+});
+
+test('D6-25: diagnostic-writer failures sanitize exception-contained synthetic credentials', () => {
+  const tmp = makeTempDir('d6-writer-err-');
+  try {
+    const synLeak = ['ghp', '7788'.repeat(9)].join('_');
+    const report = buildDiagnosticReport({
+      run_id: 'd6-test-25',
+      generated_at: '2026-12-04T00:00:00Z',
+      statistics_commit: SHA_S1,
+      attempted_sources: { production_sha: null, remodeling_sha: null },
+      last_verified_sources: { production_sha: null, remodeling_sha: null, manifest_sha256: null, verified_at: null },
+      failure_stage: 'ingest',
+      error: new Error('benign error'),
+      local_artifacts_intact: false,
+      local_manifest_sha256: null,
+    });
+    const malformed = { ...report, semantic_digest: `Bearer ${synLeak}` } as unknown as typeof report;
+    let caught = '';
+    try {
+      writePipelineDiagnosticReport({
+        diagnosticsDir: path.join(tmp, 'diag'),
+        artifactsDir: path.join(tmp, 'artifacts'),
+        distDir: path.join(tmp, 'dist'),
+        report: malformed,
+      });
+    } catch (err) {
+      caught = err instanceof Error ? err.message : String(err);
+    }
+    assert.ok(caught.includes('Diagnostic emission failed'));
+    assert.equal(caught.includes(synLeak), false, 'Diagnostic writer exception must NEVER leak credentials');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('D6-26: fault-injected failure after moving live->previous automatically rolls back and preserves verified local artifacts byte-for-byte', async () => {
+  const tmp = makeTempDir('d6-rollback-');
+  try {
+    const world = await buildWorld();
+    const liveDir = path.join(tmp, 'artifacts');
+    const stagingDir = path.join(tmp, 'artifacts.staging');
+    const previousDir = path.join(tmp, 'artifacts.previous');
+    fs.mkdirSync(liveDir, { recursive: true });
+    fs.mkdirSync(stagingDir, { recursive: true });
+
+    const goodAuditBytes = Buffer.from(JSON.stringify(world.audit), 'utf8');
+    fs.writeFileSync(path.join(liveDir, 'audit.json'), goodAuditBytes);
+    const liveManifest = makeManifestObj(world, [
+      { path: 'audit.json', bytes: goodAuditBytes.byteLength, sha256: sha256Hex(goodAuditBytes) },
+    ]);
+    fs.writeFileSync(path.join(liveDir, 'manifest.json'), JSON.stringify(liveManifest, null, 2));
+
+    const stagedAuditBytes = Buffer.from(JSON.stringify({ ...world.audit, generated_at: '2026-12-04T00:00:00Z' }), 'utf8');
+    fs.writeFileSync(path.join(stagingDir, 'audit.json'), stagedAuditBytes);
+    const stagedManifest = makeManifestObj(world, [
+      { path: 'audit.json', bytes: stagedAuditBytes.byteLength, sha256: sha256Hex(stagedAuditBytes) },
+    ]);
+    fs.writeFileSync(path.join(stagingDir, 'manifest.json'), JSON.stringify(stagedManifest, null, 2));
+
+    const hashesBefore = hashDirectoryFiles(liveDir);
+    const lkgBefore = readLastKnownGoodManifest(liveDir);
+    assert.equal(lkgBefore.local_artifacts_intact, true);
+
+    let renameCalls = 0;
+    assert.throws(
+      () =>
+        promoteStagingArtifacts({
+          stagingDir,
+          liveDir,
+          previousDir,
+          ops: {
+            renameSync(oldPath, newPath) {
+              renameCalls++;
+              if (renameCalls === 2 && String(oldPath) === stagingDir && String(newPath) === liveDir) {
+                throw new Error('INJECTED_EPERM_ON_STEP_2_PROMOTION');
+              }
+              fs.renameSync(oldPath, newPath);
+            },
+          },
+        }),
+      /previous local artifacts were restored intact/,
+    );
+
+    const hashesAfter = hashDirectoryFiles(liveDir);
+    const lkgAfter = readLastKnownGoodManifest(liveDir);
+    assert.deepEqual(hashesAfter, hashesBefore, 'Local artifacts must be restored byte-for-byte after failed promotion');
+    assert.equal(lkgAfter.local_artifacts_intact, true);
+    assert.equal(lkgAfter.manifest_sha256, lkgBefore.manifest_sha256);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('D6-27: diagnostic output rejects protected artifact/previous/dist path aliases and symlink aliases', () => {
+  const tmp = makeTempDir('d6-isolation-');
+  try {
+    const artifactsDir = path.join(tmp, 'artifacts');
+    const previousDir = path.join(tmp, 'artifacts.previous');
+    const distDir = path.join(tmp, 'dist');
+    fs.mkdirSync(artifactsDir, { recursive: true });
+    fs.mkdirSync(previousDir, { recursive: true });
+    fs.mkdirSync(distDir, { recursive: true });
+
+    const report = buildDiagnosticReport({
+      run_id: 'd6-test-27',
+      generated_at: '2026-12-04T00:00:00Z',
+      statistics_commit: SHA_S1,
+      attempted_sources: { production_sha: null, remodeling_sha: null },
+      last_verified_sources: { production_sha: null, remodeling_sha: null, manifest_sha256: null, verified_at: null },
+      failure_stage: 'build',
+      error: new Error('Build failed'),
+      local_artifacts_intact: false,
+      local_manifest_sha256: null,
+    });
+
+    for (const badDir of [
+      artifactsDir,
+      path.join(artifactsDir, 'sub'),
+      path.join(tmp, 'diag', '..', 'artifacts', 'nested'),
+      previousDir,
+      distDir,
+    ]) {
+      assert.throws(() =>
+        writePipelineDiagnosticReport({
+          diagnosticsDir: badDir,
+          artifactsDir,
+          previousArtifactsDir: previousDir,
+          distDir,
+          report,
+        }),
+      );
+    }
+
+    const aliasPath = path.join(tmp, 'diag-junction');
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(artifactsDir, aliasPath, process.platform === 'win32' ? 'junction' : 'dir');
+      symlinkCreated = true;
+    } catch {
+      symlinkCreated = false;
+    }
+    if (symlinkCreated) {
+      assert.throws(
+        () =>
+          writePipelineDiagnosticReport({
+            diagnosticsDir: path.join(aliasPath, 'nested'),
+            artifactsDir,
+            previousArtifactsDir: previousDir,
+            distDir,
+            report,
+          }),
+        /isolated outside artifacts/,
+      );
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('D6-28: fresh CREATOR_DECISION_REQUIRED bundle is rejected for deterministic remediation (separates freshness from eligibility)', async () => {
+  const world = await buildWorld({
+    productionFiles: {
+      'content/factions/alpha.md': [
+        '# Republic of Alpha',
+        '',
+        '| Field | Value |',
+        '|---|---|',
+        '| Population | 250 billion |',
+        '| Foundation Year | 1125 BAC |',
+      ].join('\n'),
+    },
+  });
+  const remediation = buildRemediationEvidenceArtifact({
+    creative: world.creative,
+    graph: world.graph,
+    lifecycle: null,
+  });
+  const creatorBundle = remediation.bundles.find((b) => b.eligibility === 'CREATOR_DECISION_REQUIRED');
+  assert.ok(creatorBundle, 'Expected fresh CREATOR_DECISION_REQUIRED bundle');
+
+  const check = validateRemediationBundleFreshness(creatorBundle, world.creative, null);
+  assert.equal(check.evidence_fresh, true, 'Evidence itself is fresh');
+  assert.equal(check.evidence_freshness_status, 'FRESH_EVIDENCE');
+  assert.equal(check.reassessed_eligibility, 'CREATOR_DECISION_REQUIRED');
+  assert.equal(check.deterministic_eligible, false, 'Fresh creator-decision bundle must NOT be deterministically eligible');
+  assert.equal(check.valid, false, 'Must reject fresh non-deterministic bundle');
+  assert.equal(check.write_authorized, false);
+  assert.equal(check.status, 'FRESH_INELIGIBLE_NON_DETERMINISTIC');
+});
+
+test('D6-29: forged deterministic_candidate=true on a fresh creator-decision bundle is rejected by live re-assessment', async () => {
+  const world = await buildWorld({
+    productionFiles: {
+      'content/factions/alpha.md': [
+        '# Republic of Alpha',
+        '',
+        '| Field | Value |',
+        '|---|---|',
+        '| Population | 250 billion |',
+        '| Foundation Year | 1125 BAC |',
+      ].join('\n'),
+    },
+  });
+  const remediation = buildRemediationEvidenceArtifact({
+    creative: world.creative,
+    graph: world.graph,
+    lifecycle: null,
+  });
+  const creatorBundle = remediation.bundles.find((b) => b.eligibility === 'CREATOR_DECISION_REQUIRED')!;
+  assert.ok(creatorBundle);
+
+  const forged = {
+    ...creatorBundle,
+    deterministic_candidate: true,
+    eligibility: 'DETERMINISTIC_GENERATED_DATA_DISCREPANCY' as const,
+  };
+  const check = validateRemediationBundleFreshness(forged, world.creative, null);
+  assert.equal(check.valid, false);
+  assert.equal(check.evidence_fresh, true);
+  assert.equal(check.deterministic_eligible, false);
+  assert.equal(check.reassessed_eligibility, 'CREATOR_DECISION_REQUIRED');
+  assert.equal(check.write_authorized, false);
+  assert.equal(check.status, 'FORGED_BUNDLE_ELIGIBILITY_REJECTED');
+});
+
+test('D6-30: authoritative mathematical inputs and identities (SDI 60/40, GDP identity, envelope sum) are NOT mistaken for generated outputs', async () => {
+  const brokenMath = nccmFixture() as ReturnType<typeof nccmFixture> & {
+    spatial_volumetric_canon?: Record<string, unknown>;
+  };
+  brokenMath.schema_version = 'NCCM-V6.5';
+  brokenMath.countries_14[0]!.sdi = 0.65;
+  (brokenMath.countries_14[0] as unknown as Record<string, unknown>).gdp_usd_annual_V6 = 1e18;
+  brokenMath.spatial_volumetric_canon = {
+    status: 'C_creator_ratified_2026-11-01',
+    terrestrial_known_area_million_km2: 188,
+    unallocated_terrestrial_envelope_million_km2: 200,
+  };
+
+  const world = await buildWorld({ nccmOverride: brokenMath });
+  const remediation = buildRemediationEvidenceArtifact({
+    creative: world.creative,
+    graph: world.graph,
+    lifecycle: null,
+  });
+
+  const sdiBundle = remediation.bundles.find((b) => b.applicable_rule.startsWith('nccm-sdi-components:'));
+  assert.ok(sdiBundle, 'Expected nccm-sdi-components bundle');
+  assert.equal(sdiBundle.eligibility, 'CREATOR_DECISION_REQUIRED');
+  assert.equal(sdiBundle.deterministic_candidate, false);
+  assert.equal(sdiBundle.requires_creator_decision, true);
+
+  const envBundle = remediation.bundles.find((b) => b.applicable_rule === 'nccm-spatial-envelope-sum');
+  assert.ok(envBundle, 'Expected nccm-spatial-envelope-sum bundle');
+  assert.equal(envBundle.eligibility, 'CREATOR_DECISION_REQUIRED');
+  assert.equal(envBundle.deterministic_candidate, false);
+
+  const gdpBundle = remediation.bundles.find((b) => b.applicable_rule === 'qa-invariant:QA-GDP-IDENTITY');
+  assert.ok(gdpBundle, 'Expected QA-GDP-IDENTITY bundle');
+  assert.equal(gdpBundle.eligibility, 'CREATOR_DECISION_REQUIRED');
+  assert.equal(gdpBundle.deterministic_candidate, false);
+});
+
+test('D6-31: missing autogenerated block ownership or incomplete operands keep derived discrepancies ineligible', async () => {
+  const nccm = nccmFixture();
+  nccm.schema_version = 'NCCM-V6.5';
+  (nccm.countries_14[0] as unknown as Record<string, unknown>).ancestry_primary_pct = {
+    depeisit: 60, cistheta: 20, cosmeilian: 10, native: 5, phantomkind: 3, other: 2,
+  };
+  const handAuthoredProfile = [
+    '# Republic of Alpha',
+    '',
+    '| Canonical Year 0 indicator | Value |',
+    '|---|---:|',
+    '| Resident sentients | **600 billion** |',
+    '',
+    '| Ancestry class | National resident share | Derived residents (billions) |',
+    '|---|---:|---:|',
+    '| Depeisit | **60%** | **350.000** |',
+    '| Cistheta | **20%** | **120.000** |',
+    '| Cosmeilian | **10%** | **60.000** |',
+    '| Native Asthorteran | **5%** | **30.000** |',
+    '| Phantomkind / Spiritual Hybrid | **3%** | **18.000** |',
+    '| Other | **2%** | **12.000** |',
+  ].join('\n');
+
+  const world = await buildWorld({
+    nccmOverride: nccm,
+    productionFiles: { 'content/factions/alpha.md': handAuthoredProfile },
+  });
+  const remediation = buildRemediationEvidenceArtifact({
+    creative: world.creative,
+    graph: world.graph,
+    lifecycle: null,
+  });
+  const derivedBundle = remediation.bundles.find((b) => b.applicable_rule.startsWith('profile-ancestry-derived:'));
+  assert.ok(derivedBundle, 'Expected profile-ancestry-derived finding for mismatched hand-authored row');
+  assert.equal(derivedBundle.deterministic_candidate, false, 'Row outside NCCM_V6_5_CANON_C_AUTOGENERATED must remain ineligible');
+  assert.equal(derivedBundle.requires_creator_decision, true);
+});
+
+test('D6-32: valid autogenerated NCCM profile derived-residents discrepancy remains deterministically eligible with write_authorized=false', async () => {
+  const nccm = nccmFixture();
+  nccm.schema_version = 'NCCM-V6.5';
+  (nccm.countries_14[0] as unknown as Record<string, unknown>).ancestry_primary_pct = {
+    depeisit: 60, cistheta: 20, cosmeilian: 10, native: 5, phantomkind: 3, other: 2,
+  };
+  const autogeneratedProfile = [
+    '# Republic of Alpha',
+    '',
+    '<!-- BEGIN NCCM_V6_5_CANON_C_AUTOGENERATED -->',
+    '## NCCM V6.5 — Ratified Year 0 National Data (C)',
+    '',
+    '| Canonical Year 0 indicator | Value |',
+    '|---|---:|',
+    '| Resident sentients | **600 billion** |',
+    '| Land area | **100 million km²** |',
+    '',
+    '| Ancestry class | National resident share | Derived residents (billions) |',
+    '|---|---:|---:|',
+    '| Depeisit | **60%** | **350.000** |',
+    '| Cistheta | **20%** | **120.000** |',
+    '| Cosmeilian | **10%** | **60.000** |',
+    '| Native Asthorteran | **5%** | **30.000** |',
+    '| Phantomkind / Spiritual Hybrid | **3%** | **18.000** |',
+    '| Other | **2%** | **12.000** |',
+    '<!-- END NCCM_V6_5_CANON_C_AUTOGENERATED -->',
+  ].join('\n');
+
+  const world = await buildWorld({
+    nccmOverride: nccm,
+    productionFiles: { 'content/factions/alpha.md': autogeneratedProfile },
+  });
+  const remediation = buildRemediationEvidenceArtifact({
+    creative: world.creative,
+    graph: world.graph,
+    lifecycle: null,
+  });
+  const derivedBundle = remediation.bundles.find((b) => b.applicable_rule.startsWith('profile-ancestry-derived:country:alpha:depeisit:'));
+  assert.ok(derivedBundle, 'Expected eligible profile-ancestry-derived bundle inside autogenerated block');
+  assert.equal(derivedBundle.eligibility, 'DETERMINISTIC_GENERATED_DATA_DISCREPANCY');
+  assert.equal(derivedBundle.deterministic_candidate, true);
+  assert.equal(derivedBundle.requires_creator_decision, false);
+  assert.equal(derivedBundle.auto_remediation_authorized, false);
+
+  const freshness = validateRemediationBundleFreshness(derivedBundle, world.creative, null);
+  assert.equal(freshness.valid, true);
+  assert.equal(freshness.evidence_fresh, true);
+  assert.equal(freshness.deterministic_eligible, true);
+  assert.equal(freshness.write_authorized, false);
+  assert.equal(freshness.status, 'FRESH_ELIGIBLE');
 });

@@ -112,7 +112,19 @@ export function deriveFindingRuleId(key: string, finding: Pick<NarrativeAuditFin
     const pred = key.split(':')[1] ?? 'extraction';
     return `extraction-coverage:${pred}`;
   }
-  if (key.startsWith('nccm-sdi-components:') || key.startsWith('nccm-spatial-surface-sum:') || key.startsWith('nccm-spatial-habitat-sum:') || key === 'nccm-spatial-known-area-sum' || key === 'nccm-spatial-envelope-sum') {
+  if (
+    key.startsWith('nccm-sdi-components:')
+    || key.startsWith('nccm-spatial-surface-sum:')
+    || key.startsWith('nccm-spatial-habitat-sum:')
+    || key === 'nccm-spatial-known-area-sum'
+    || key === 'nccm-spatial-envelope-sum'
+    || key.startsWith('profile-ancestry-derived:')
+    || key.startsWith('profile-surface-derived:')
+    || key.startsWith('profile-habitat-derived:')
+    || key.startsWith('profile-ancestry-sum:')
+    || key.startsWith('profile-surface-sum:')
+    || key.startsWith('profile-habitat-sum:')
+  ) {
     return key;
   }
   if (key.startsWith('inst-rule-conflict:')) return 'inst-rule-conflict';
@@ -188,9 +200,9 @@ export function computeStableIssueId(
   } else if (semanticKey?.startsWith('timeline-inverted-heading:')) {
     const parts = semanticKey.split(':');
     extraDisc = `${parts[0]}:${parts[1] ?? ''}:${parts.slice(4).join(':')}`;
-  } else if (semanticKey?.startsWith('nccm-')) {
+  } else if (semanticKey?.startsWith('nccm-') || semanticKey?.startsWith('profile-')) {
     extraDisc = semanticKey;
-  } else if (finding.rule_id?.startsWith('nccm-')) {
+  } else if (finding.rule_id?.startsWith('nccm-') || finding.rule_id?.startsWith('profile-')) {
     extraDisc = finding.rule_id;
   }
 
@@ -1291,7 +1303,7 @@ export function computeFindingLifecycle(input: ComputeFindingLifecycleInput): Fi
         inv.side === prevSide
         && inv.rule_id === prevRule
         && prevPaths.has(inv.path)
-        && (prevLocators.has(inv.locator) || prevRule.startsWith('qa-invariant:') || prevRule.startsWith('nccm-')),
+        && (prevLocators.has(inv.locator) || prevRule.startsWith('qa-invariant:') || prevRule.startsWith('nccm-') || prevRule.startsWith('profile-')),
       );
 
       if (!matchingInv) {

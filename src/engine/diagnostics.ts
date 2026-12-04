@@ -15,18 +15,29 @@ import { SHA_RE } from '../domain/source.ts';
 import { canonicalJson } from './canonical.ts';
 import { sha256Hex } from './git-objects.ts';
 
+/**
+ * Pattern-based credential redaction list.
+ * Limitation: pattern-based sanitization strips known credential formats (Bearer/Basic/token strings,
+ * GitHub PATs, auth headers, URL userinfo, quoted/multiline secret assignments, PEM blocks) but cannot
+ * guarantee detection of arbitrary unstructured secrets.
+ */
 const SECRET_PATTERNS: ReadonlyArray<{ pattern: RegExp; replacement: string }> = [
-  { pattern: /\b(Bearer|token)\s+[A-Za-z0-9._~+/=-]{8,}\b/gi, replacement: '$1 [REDACTED]' },
+  { pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, replacement: '[REDACTED_PRIVATE_KEY]' },
+  { pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*/g, replacement: '[REDACTED_PRIVATE_KEY]' },
+  { pattern: /(authorization|x-api-key|cookie|set-cookie|proxy-authorization)\s*[:=]\s*[^\r\n;,]+/gi, replacement: '$1: [REDACTED]' },
   { pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b/g, replacement: '[REDACTED_GITHUB_TOKEN]' },
   { pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, replacement: '[REDACTED_GITHUB_PAT]' },
-  { pattern: /(authorization|x-api-key|cookie|set-cookie|proxy-authorization)\s*[:=]\s*[^\r\n;,]+/gi, replacement: '$1: [REDACTED]' },
-  { pattern: /(GITHUB_TOKEN|CLOUDFLARE_API_TOKEN|OPENAI_API_KEY|CF_API_TOKEN|API_KEY|SECRET|PASSWORD|TOKEN)\s*=\s*[^\s"'`]+/gi, replacement: '$1=[REDACTED]' },
-  { pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, replacement: '[REDACTED_PRIVATE_KEY]' },
+  { pattern: /\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}\b/gi, replacement: '$1 [REDACTED]' },
+  { pattern: /(GITHUB_TOKEN|CLOUDFLARE_API_TOKEN|OPENAI_API_KEY|CF_API_TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|SECRET|PASSWORD|PASSWD|TOKEN)\s*[:=]\s*"(?:\\.|[^"\\])*"/gi, replacement: '$1=[REDACTED]' },
+  { pattern: /(GITHUB_TOKEN|CLOUDFLARE_API_TOKEN|OPENAI_API_KEY|CF_API_TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|SECRET|PASSWORD|PASSWD|TOKEN)\s*[:=]\s*'(?:\\.|[^'\\])*'/gi, replacement: '$1=[REDACTED]' },
+  { pattern: /(GITHUB_TOKEN|CLOUDFLARE_API_TOKEN|OPENAI_API_KEY|CF_API_TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|SECRET|PASSWORD|PASSWD|TOKEN)\s*[:=]\s*`(?:\\.|[^`\\])*`/gi, replacement: '$1=[REDACTED]' },
+  { pattern: /(GITHUB_TOKEN|CLOUDFLARE_API_TOKEN|OPENAI_API_KEY|CF_API_TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY|SECRET|PASSWORD|PASSWD|TOKEN)\s*=\s*[^\s"'`]+/gi, replacement: '$1=[REDACTED]' },
   { pattern: /(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, replacement: '$1[REDACTED]@' },
 ];
 
 /**
- * Deterministically strip credentials, tokens, headers, and private keys from diagnostic text.
+ * Deterministically strip credentials, tokens, headers, quoted/multiline secret assignments,
+ * and private keys from diagnostic text.
  */
 export function sanitizeDiagnosticText(raw: string, maxLength = 2000): string {
   let out = raw.replace(/\r\n/g, '\n');
@@ -35,6 +46,50 @@ export function sanitizeDiagnosticText(raw: string, maxLength = 2000): string {
   }
   const trimmed = out.trim();
   return trimmed.length > maxLength ? `${trimmed.slice(0, maxLength - 3)}...` : trimmed;
+}
+
+/**
+ * Extract and sanitize nested error messages (`Error.cause` chains and `AggregateError.errors`)
+ * safely with bounded depth and cycle protection so exception details never leak credentials.
+ */
+export function formatSanitizedErrorMessage(err: unknown, maxLength = 2000): string {
+  const seen = new WeakSet<object>();
+  const parts: string[] = [];
+
+  const collect = (value: unknown, depth: number, prefix = ''): void => {
+    if (depth > 5 || value === null || value === undefined) return;
+    if (typeof value === 'object') {
+      if (seen.has(value)) {
+        parts.push(`${prefix}[cyclic error]`);
+        return;
+      }
+      seen.add(value);
+    }
+    if (value instanceof Error) {
+      const msg = value.message || value.name || 'Error';
+      parts.push(`${prefix}${msg}`);
+      if ('errors' in value && Array.isArray((value as { errors?: unknown[] }).errors)) {
+        const inner = (value as { errors: unknown[] }).errors.slice(0, 5);
+        inner.forEach((sub, idx) => collect(sub, depth + 1, `inner[${idx}]: `));
+      }
+      if ('cause' in value && (value as { cause?: unknown }).cause !== undefined) {
+        collect((value as { cause: unknown }).cause, depth + 1, 'cause: ');
+      }
+      return;
+    }
+    if (typeof value === 'string') {
+      parts.push(`${prefix}${value}`);
+      return;
+    }
+    try {
+      parts.push(`${prefix}${JSON.stringify(value)}`);
+    } catch {
+      parts.push(`${prefix}${String(value)}`);
+    }
+  };
+
+  collect(err ?? 'Unknown failure', 0);
+  return sanitizeDiagnosticText(parts.join(' | ') || 'Unknown failure', maxLength);
 }
 
 export interface ClassifiedFailure {
@@ -173,10 +228,7 @@ const VALID_SHA_OR_NULL = (s: string | null | undefined): string | null =>
   typeof s === 'string' && SHA_RE.test(s) ? s : null;
 
 export function buildDiagnosticReport(input: BuildDiagnosticReportInput): DiagnosticReportArtifact {
-  const rawMessage = input.error instanceof Error
-    ? `${input.error.message}${input.error.cause ? ` | cause: ${String(input.error.cause)}` : ''}`
-    : String(input.error ?? 'Unknown failure');
-  const sanitized = sanitizeDiagnosticText(rawMessage);
+  const sanitized = formatSanitizedErrorMessage(input.error, 2000);
   const auto = classifyPipelineFailure(input.failure_stage, sanitized);
 
   const core = {
@@ -210,7 +262,8 @@ export function buildDiagnosticReport(input: BuildDiagnosticReportInput): Diagno
       local_artifacts_intact: input.local_artifacts_intact,
       local_manifest_sha256: input.local_manifest_sha256,
       production_deployment_untouched: true as const,
-      limitation_note: 'Diagnostic reports are written when failure occurs inside monitored Node/workflow steps; abrupt runner termination (SIGKILL/cancellation/OOM) before handler execution cannot guarantee diagnostic upload.',
+      production_deployment_verification: 'NOT_INDEPENDENTLY_VERIFIED_LOCAL_FAILURE_ONLY' as const,
+      limitation_note: 'Local artifact preservation is verified from local artifacts/manifest.json only; this failed run did not execute any Cloudflare Pages deployment, and live production deployment identity is NOT independently verified by this diagnostic report. Pattern-based sanitization strips known credential formats but cannot guarantee detection of arbitrary unstructured secrets. Abrupt runner termination (SIGKILL/cancellation/OOM) before handler execution cannot guarantee diagnostic upload.',
     },
     suggested_human_review_action: input.override?.suggested_human_review_action ?? auto.suggested_human_review_action,
   };
@@ -231,7 +284,8 @@ export function renderDiagnosticMarkdownSummary(report: DiagnosticReportArtifact
     `- **Attempted sources:** production=\`${report.attempted_sources.production_sha ?? 'unavailable'}\`, remodeling=\`${report.attempted_sources.remodeling_sha ?? 'unavailable'}\``,
     `- **Last verified sources:** production=\`${report.last_verified_sources.production_sha ?? 'unavailable'}\`, remodeling=\`${report.last_verified_sources.remodeling_sha ?? 'unavailable'}\``,
     `- **Applicable rule:** \`${report.applicable_rule ?? 'none'}\` | **Evidence locator:** \`${report.evidence_locator ?? 'unavailable'}\``,
-    `- **Last-known-good preserved:** local_artifacts_intact=\`${report.last_known_good_preserved.local_artifacts_intact}\`, production_deployment_untouched=\`true\``,
+    `- **Local artifacts preserved:** \`local_artifacts_intact=${report.last_known_good_preserved.local_artifacts_intact}\` (manifest=\`${report.last_known_good_preserved.local_manifest_sha256 ?? 'none'}\`)`,
+    `- **Production deployment boundary:** no deployment attempted by failed run (\`production_deployment_verification=${report.last_known_good_preserved.production_deployment_verification ?? 'NOT_INDEPENDENTLY_VERIFIED_LOCAL_FAILURE_ONLY'}\`)`,
     `- **Explanation (sanitized):** ${report.sanitized_explanation}`,
     `- **Suggested human review action:** ${report.suggested_human_review_action}`,
   ];

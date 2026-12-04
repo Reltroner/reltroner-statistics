@@ -266,6 +266,31 @@ export {
   getAiAdapterStatus,
   generateDeterministicIdeation,
 };
+export {
+  PHASE_E1_SUPPORTED_RULES,
+  createSimulatedSnapshotOverlay,
+  generateVerifiedDryRunPatchProposals,
+  type GeneratePatchProposalsInput,
+} from './patch-generator.ts';
+export {
+  SOURCE_DEFINED_GENERATED_FIELD_RULES,
+  resolveSourceDefinedGeneratedRule,
+  type SourceDefinedGeneratedFieldRule,
+} from './remediation.ts';
+export {
+  PATCH_PROPOSAL_SCHEMA,
+  PATCH_REJECTION_REASONS,
+  SUPPORTED_PATCH_RULE_IDS,
+  type PatchAuthoritativeInput,
+  type PatchDryRunVerification,
+  type PatchProposal,
+  type PatchProposalArtifact,
+  type PatchRejectionReason,
+  type PatchTypedValue,
+  type RejectedPatchCandidate,
+  type SupportedPatchRuleDescriptor,
+  type SupportedPatchRuleId,
+} from '../../domain/patch-proposal.ts';
 export type {
   AspectDossierLink,
   AttributionEntityRef,

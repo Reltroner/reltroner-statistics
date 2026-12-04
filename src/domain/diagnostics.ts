@@ -43,6 +43,7 @@ export const DIAGNOSTIC_FAILURE_STAGES = Object.freeze([
   'creative',
   'lifecycle',
   'remediation',
+  'patch_proposals',
   'analytics',
   'decisions',
   'contracts',
@@ -87,6 +88,7 @@ export interface DiagnosticReportArtifact {
     local_artifacts_intact: boolean;
     local_manifest_sha256: string | null;
     production_deployment_untouched: true;
+    production_deployment_verification?: 'NOT_INDEPENDENTLY_VERIFIED_LOCAL_FAILURE_ONLY';
     limitation_note: string;
   };
   suggested_human_review_action: string;
