@@ -43,6 +43,7 @@ const ALLOWED_ARCHIVE_FILES = new Set([
   'artifacts/creative.json',
   'artifacts/audit.json',
   'artifacts/lifecycle.json',
+  'artifacts/patch-proposals.json',
   'dist/build-info.json',
 ]);
 
@@ -314,6 +315,10 @@ export async function retrieveVerifiedLiveBaseline(opts: {
     const lifecycleBytes = entries['artifacts/lifecycle.json'];
     if (lifecycleBytes) {
       fs.writeFileSync(path.join(opts.outDir, 'lifecycle.json'), lifecycleBytes);
+    }
+    const patchProposalsBytes = entries['artifacts/patch-proposals.json'];
+    if (patchProposalsBytes) {
+      fs.writeFileSync(path.join(opts.outDir, 'patch-proposals.json'), patchProposalsBytes);
     }
 
     const manifestSha = sha256Hex(Buffer.from(manifestBytes));

@@ -49,8 +49,11 @@ import {
   SUPPORTED_PATCH_RULE_IDS,
 } from '../domain/patch-proposal.ts';
 import {
+  CLOSED_LOOP_DEPLOYMENT_PROVENANCES,
   CLOSED_LOOP_OVERALL_STATUSES,
   CLOSED_LOOP_POLICY_VERSION,
+  CLOSED_LOOP_RECEIPT_HISTORY_STATUSES,
+  CLOSED_LOOP_RECONCILIATION_MODES,
   CLOSED_LOOP_RECORD_STATUSES,
   CLOSED_LOOP_SCHEMA,
 } from '../domain/closed-loop.ts';
@@ -1502,21 +1505,109 @@ export const WriteBackExecutionReceiptSchema = z.object({
   'Disabled or empty-proposal executions must NEVER invoke the privileged token provider',
 );
 
+/**
+ * Backward-compatible retained write-back receipt schema accepting both historical
+ * `E2-1.1.0-RS-WB-GOV-001` receipts (retained from pre-WB-G09 main runs) and current
+ * `E2-1.2.0-RS-WB-GOV-001-WBG09` receipts for read-only Phase E.3 reconciliation.
+ */
+export const RetainedWriteBackExecutionReceiptSchema = z.object({
+  schema_version: z.literal(WRITE_BACK_RECEIPT_SCHEMA),
+  policy_version: z.enum(['E2-1.1.0-RS-WB-GOV-001', WRITE_BACK_POLICY_VERSION]),
+  run_id: z.string().min(1),
+  executed_at: z.string(),
+  disposition: z.enum(WRITE_BACK_DISPOSITIONS),
+  activation: z.object({
+    config_variable: z.literal(WRITE_BACK_ACTIVATION_VARIABLE),
+    raw_value_present: z.boolean(),
+    malformed_value: z.boolean(),
+    enabled: z.boolean(),
+    auto_publish_var_ignored: z.literal(true),
+    reason: z.string().min(1),
+  }),
+  provenance: z.object({
+    trusted_statistics_main_sha: sha.nullable(),
+    published_statistics_commit_sha: sha.nullable(),
+    artifact_provenance_verified: z.boolean(),
+    manifest_sha256: sha256.nullable(),
+    patch_proposals_digest: sha256.nullable(),
+    current_studio_main_sha: sha.nullable(),
+    current_remodeling_main_sha: sha.nullable(),
+  }),
+  governance_preflight: WriteBackGovernancePreflightReportSchema.optional(),
+  plan_digest: sha256.nullable().optional(),
+  token_provider_invoked: z.boolean().optional(),
+  evaluated_proposal_id: proposalPatchId.nullable(),
+  issue_id: issueId.nullable(),
+  evidence_revision: evidenceRev.nullable(),
+  semantic_correction_id: sha256.nullable(),
+  target_repository: z.string().min(1).nullable(),
+  target_path: z.string().min(1).nullable(),
+  expected_original_blob_sha: sha.nullable(),
+  expected_patched_blob_sha: sha.nullable(),
+  remote_action: z.object({
+    attempted: z.boolean(),
+    branch_name: z.string().min(1).nullable(),
+    branch_created: z.boolean(),
+    commit_sha: sha.nullable(),
+    pr_number: z.number().int().positive().nullable(),
+    pr_url: z.string().min(1).nullable(),
+    pr_draft: z.boolean().nullable(),
+    existing_pr_number: z.number().int().positive().nullable(),
+    existing_pr_url: z.string().min(1).nullable(),
+    existing_pr_status: z.enum(['OPEN_CURRENT', 'OPEN_STALE']).nullable(),
+    reconciliation_performed: z.boolean(),
+  }),
+  limits: z.object({
+    max_prs_per_run: z.literal(1),
+    prs_created_this_run: z.number().int().min(0).max(1),
+    max_open_bot_prs_global: z.literal(1).optional(),
+    observed_open_bot_prs_global: z.number().int().nonnegative().nullable().optional(),
+    open_bot_pr_discovery_complete: z.boolean().nullable().optional(),
+    open_bot_pr_numbers: z.array(z.number().int().positive()).optional(),
+  }),
+  reason: z.string().min(1),
+  limitations: z.array(z.string().min(1)).min(1),
+  semantic_digest: sha256,
+});
+
 const closedLoopRecordId = z.string().regex(/^CLV-[0-9A-F]{12}$/);
+
+export const RetainedReceiptProvenanceSchema = z.object({
+  source_kind: z.enum(['GITHUB_ACTIONS_RETAINED_ARTIFACT', 'LOCAL_FILE', 'SYNTHETIC_FIXTURE']),
+  workflow_run_id: z.number().int().positive().nullable(),
+  workflow_path: z.string().min(1).nullable(),
+  workflow_head_branch: z.string().min(1).nullable(),
+  workflow_head_sha: sha.nullable(),
+  artifact_id: z.number().int().positive().nullable(),
+  artifact_name: z.string().min(1).nullable(),
+  artifact_kind: z.enum(['EXECUTION_RECEIPT', 'VERIFY_RECEIPT', 'UNKNOWN']),
+  receipt_sha256: sha256.nullable(),
+  semantic_digest_verified: z.boolean(),
+});
 
 export const ClosedLoopRecordSchema = z.object({
   record_id: closedLoopRecordId,
   source_receipt_run_id: z.string().min(1),
   source_receipt_disposition: z.enum(WRITE_BACK_DISPOSITIONS),
+  receipt_provenance: RetainedReceiptProvenanceSchema,
   issue_id: issueId.nullable(),
   proposal_id: proposalPatchId.nullable(),
   semantic_correction_id: sha256.nullable(),
   plan_digest: sha256.nullable(),
   target_repository: z.string().min(1).nullable(),
   target_path: z.string().min(1).nullable(),
+  field_locator: z.string().min(1).nullable(),
+  branch_name: z.string().min(1).nullable(),
+  commit_sha: sha.nullable(),
   pr_number: z.number().int().positive().nullable(),
   pr_url: z.string().min(1).nullable(),
+  blocking_pr_number: z.number().int().positive().nullable(),
   pr_authentic_bot_owned: z.boolean(),
+  merged_commit_sha: sha.nullable(),
+  merge_commit_included_in_analyzed_production: z.boolean().nullable(),
+  lineage_verified: z.boolean(),
+  target_field_invariant_status: z.enum(INVARIANT_EVALUATION_STATUSES).nullable(),
+  prior_verified_resolution_present: z.boolean(),
   status: z.enum(CLOSED_LOOP_RECORD_STATUSES),
   lifecycle_state: z.enum(FINDING_LIFECYCLE_STATES).nullable(),
   lifecycle_transition_basis: z.enum(LIFECYCLE_TRANSITION_BASES).nullable(),
@@ -1527,16 +1618,50 @@ export const ClosedLoopRecordSchema = z.object({
 }).refine(
   (r) => r.verified_resolution_proven === (r.status === 'CLOSED_VERIFIED_RESOLVED'),
   'verified_resolution_proven must be true exclusively for CLOSED_VERIFIED_RESOLVED',
+).refine(
+  (r) => r.status !== 'CLOSED_VERIFIED_RESOLVED' || (
+    r.lineage_verified === true
+    && r.merge_commit_included_in_analyzed_production === true
+    && r.target_field_invariant_status === 'EXECUTED_PASS'
+    && r.lifecycle_state === 'RESOLVED_VERIFIED'
+    && r.lifecycle_transition_basis === 'SOURCE_CORRECTION_VERIFIED'
+  ),
+  'CLOSED_VERIFIED_RESOLVED requires verified lineage, post-merge commit inclusion, invariant EXECUTED_PASS, and RESOLVED_VERIFIED',
+).refine(
+  (r) => r.status !== 'REOPENED_REGRESSION' || r.prior_verified_resolution_present === true,
+  'REOPENED_REGRESSION requires prior_verified_resolution_present=true',
 );
+
+const nonZeroSha = sha.refine((v) => v !== '0'.repeat(40), 'placeholder zero-SHA forbidden');
 
 export const ClosedLoopVerificationArtifactSchema = z.object({
   schema_version: z.literal(CLOSED_LOOP_SCHEMA),
   policy_version: z.literal(CLOSED_LOOP_POLICY_VERSION),
+  reconciliation_mode: z.enum(CLOSED_LOOP_RECONCILIATION_MODES),
   generated_at: z.string(),
   sources: z.object({
-    statistics_commit: sha.nullable(),
-    production_commit_sha: sha,
-    remodeling_commit_sha: sha,
+    statistics_commit: nonZeroSha.nullable(),
+    production_commit_sha: nonZeroSha.nullable(),
+    remodeling_commit_sha: nonZeroSha.nullable(),
+    analysis_parity_verified: z.boolean(),
+    analysis_parity_detail: z.string().min(1),
+    deployment_provenance: z.enum(CLOSED_LOOP_DEPLOYMENT_PROVENANCES),
+    verified_deployment_run_id: z.number().int().positive().nullable(),
+    verified_artifact_id: z.number().int().positive().nullable(),
+    manifest_sha256: sha256.nullable(),
+  }),
+  receipt_history: z.object({
+    status: z.enum(CLOSED_LOOP_RECEIPT_HISTORY_STATUSES),
+    runs_inspected: z.number().int().nonnegative(),
+    artifacts_inspected: z.number().int().nonnegative(),
+    duplicates_deduplicated: z.number().int().nonnegative(),
+    expired_artifacts: z.array(z.object({
+      run_id: z.number().int().positive(),
+      artifact_id: z.number().int().positive(),
+      name: z.string().min(1),
+      expires_at: z.string().nullable(),
+    })),
+    detail: z.string().min(1),
   }),
   boundary: z.object({
     read_only_reconciliation: z.literal(true),
@@ -1548,9 +1673,12 @@ export const ClosedLoopVerificationArtifactSchema = z.object({
   overall_status: z.enum(CLOSED_LOOP_OVERALL_STATUSES),
   summary: z.object({
     receipts_inspected: z.number().int().nonnegative(),
+    duplicates_deduplicated: z.number().int().nonnegative(),
     actionable_records: z.number().int().nonnegative(),
     no_write_back_actions: z.number().int().nonnegative(),
     pending_creator_review: z.number().int().nonnegative(),
+    merged_awaiting_analysis: z.number().int().nonnegative(),
+    merged_not_resolved: z.number().int().nonnegative(),
     stale_or_superseded: z.number().int().nonnegative(),
     closed_verified_resolved: z.number().int().nonnegative(),
     closed_coverage_lost_unverified: z.number().int().nonnegative(),
@@ -1563,8 +1691,11 @@ export const ClosedLoopVerificationArtifactSchema = z.object({
 }).refine(
   (a) =>
     a.summary.receipts_inspected === a.records.length
+    && a.summary.duplicates_deduplicated === a.receipt_history.duplicates_deduplicated
     && a.summary.no_write_back_actions === a.records.filter((r) => r.status === 'NO_WRITE_BACK_ACTIONS_TO_RECONCILE').length
     && a.summary.pending_creator_review === a.records.filter((r) => r.status === 'PENDING_CREATOR_REVIEW').length
+    && a.summary.merged_awaiting_analysis === a.records.filter((r) => r.status === 'MERGED_AWAITING_ANALYSIS').length
+    && a.summary.merged_not_resolved === a.records.filter((r) => r.status === 'MERGED_NOT_RESOLVED').length
     && a.summary.stale_or_superseded === a.records.filter((r) => r.status === 'STALE_OR_SUPERSEDED').length
     && a.summary.closed_verified_resolved === a.records.filter((r) => r.status === 'CLOSED_VERIFIED_RESOLVED').length
     && a.summary.closed_coverage_lost_unverified === a.records.filter((r) => r.status === 'CLOSED_COVERAGE_LOST_UNVERIFIED').length

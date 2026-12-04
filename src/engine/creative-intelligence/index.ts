@@ -334,20 +334,37 @@ export {
   type WriteBackTokenProvider,
 } from '../../domain/write-back.ts';
 export {
+  deduplicateWriteBackReceipts,
   reconcileClosedLoopVerification,
   renderClosedLoopSummaryMarkdown,
+  verifyClosedLoopAnalysisParity,
+  verifyWriteBackReceiptDigest,
+  type ClosedLoopAnalysisManifestRef,
+  type ClosedLoopAnalysisParityResult,
+  type ClosedLoopBuildInfoRef,
   type ReconcileClosedLoopInput,
+  type RetainedWriteBackReceiptLike,
+  type VerifiedWriteBackReceiptEnvelope,
 } from './closed-loop.ts';
 export {
+  CLOSED_LOOP_DEPLOYMENT_PROVENANCES,
   CLOSED_LOOP_OVERALL_STATUSES,
   CLOSED_LOOP_POLICY_VERSION,
+  CLOSED_LOOP_RECEIPT_HISTORY_STATUSES,
+  CLOSED_LOOP_RECONCILIATION_MODES,
   CLOSED_LOOP_RECORD_STATUSES,
   CLOSED_LOOP_SCHEMA,
+  type ClosedLoopDeploymentProvenance,
+  type ClosedLoopExpiredReceiptArtifact,
   type ClosedLoopOverallStatus,
   type ClosedLoopPullRequestSnapshot,
+  type ClosedLoopReceiptHistoryStatus,
+  type ClosedLoopReceiptHistorySummary,
+  type ClosedLoopReconciliationMode,
   type ClosedLoopRecord,
   type ClosedLoopRecordStatus,
   type ClosedLoopVerificationArtifact,
+  type RetainedReceiptProvenance,
 } from '../../domain/closed-loop.ts';
 export {
   SOURCE_DEFINED_GENERATED_FIELD_RULES,

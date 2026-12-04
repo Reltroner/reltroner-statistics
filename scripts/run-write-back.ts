@@ -16,6 +16,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ObjectCache } from '../src/adapters/cache.ts';
+import {
+  assertIsolatedOutputDirectory,
+  writeIsolatedJsonAndMarkdown,
+} from '../src/adapters/diagnostic-writer.ts';
 import { GitHubClient } from '../src/adapters/github.ts';
 import { createGitHubRestWriteBackAdapter } from '../src/adapters/github-write-back.ts';
 import { loadGitHubSnapshot } from '../src/adapters/snapshot.ts';
@@ -67,15 +71,18 @@ function resolveLocalHeadSha(): string | null {
   }
 }
 
+const protectedDirs = {
+  artifactsDir: path.join(ROOT, 'artifacts'),
+  previousArtifactsDir: path.join(ROOT, 'artifacts.previous'),
+  distDir: path.join(ROOT, 'dist'),
+};
+
 function assertOutsideDeployableDirs(targetDir: string): void {
-  const norm = (p: string) => path.resolve(p).toLowerCase();
-  const target = norm(targetDir);
-  for (const forbidden of [path.join(ROOT, 'artifacts'), path.join(ROOT, 'artifacts.previous'), path.join(ROOT, 'dist')]) {
-    const f = norm(forbidden);
-    if (target === f || target.startsWith(`${f}${path.sep}`)) {
-      throw new Error(`Refusing to write controlled write-back receipt inside deployable directory (${forbidden}).`);
-    }
-  }
+  assertIsolatedOutputDirectory({
+    outputDir: targetDir,
+    ...protectedDirs,
+    label: 'Controlled write-back receipt directory',
+  });
 }
 
 async function fetchLiveBytes(url: string): Promise<Uint8Array | null> {
@@ -198,12 +205,17 @@ async function main(): Promise<void> {
 
   WriteBackExecutionReceiptSchema.parse(receipt);
 
-  fs.mkdirSync(outDir, { recursive: true });
-  const receiptPath = path.join(outDir, 'write-back-receipt.json');
-  const summaryPath = path.join(outDir, 'write-back-summary.md');
-  fs.writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
   const summaryMd = renderWriteBackReceiptMarkdown(receipt);
-  fs.writeFileSync(summaryPath, `${summaryMd}\n`, 'utf8');
+  const written = writeIsolatedJsonAndMarkdown({
+    outputDir: outDir,
+    ...protectedDirs,
+    jsonFilename: 'write-back-receipt.json',
+    markdownFilename: 'write-back-summary.md',
+    jsonContent: `${JSON.stringify(receipt, null, 2)}\n`,
+    markdownContent: `${summaryMd}\n`,
+    label: 'Controlled write-back receipt directory',
+  });
+  const receiptPath = written.jsonPath;
 
   const ghOut = str('--github-output');
   if (ghOut) {
