@@ -197,6 +197,8 @@ try {
     remediation,
     lifecycle,
     qaRemodeling: qa.remodeling,
+    qaProduction: qa.production,
+    composition,
     generated_at: audit.generated_at,
   });
   steps.push({

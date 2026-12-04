@@ -84,9 +84,7 @@
             "type": "string",
             "enum": [
               "PROFILE_ANCESTRY_DERIVED_HEADCOUNT",
-              "PROFILE_HABITAT_DERIVED_RESIDENTS",
-              "PROFILE_SURFACE_DERIVED_AREA",
-              "NCCM_SPATIAL_KNOWN_AREA_SUM"
+              "PROFILE_HABITAT_DERIVED_RESIDENTS"
             ]
           },
           "applicable_rule_prefix": {
@@ -94,6 +92,10 @@
             "minLength": 1
           },
           "source_defined_owner": {
+            "type": "string",
+            "minLength": 1
+          },
+          "generator_path": {
             "type": "string",
             "minLength": 1
           },
@@ -112,15 +114,81 @@
           "formula": {
             "type": "string",
             "minLength": 1
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1
+          },
+          "denominator": {
+            "type": "string",
+            "minLength": 1
+          },
+          "precision_decimals": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "canon_status_requirement": {
+            "type": "string",
+            "minLength": 1
+          },
+          "contract_version": {
+            "type": "string",
+            "minLength": 1
           }
         },
         "required": [
           "patch_rule_id",
           "applicable_rule_prefix",
           "source_defined_owner",
+          "generator_path",
           "target_field_scope",
           "authoritative_input_sources",
-          "formula"
+          "formula",
+          "unit",
+          "denominator",
+          "precision_decimals",
+          "canon_status_requirement",
+          "contract_version"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "deferred_rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "patch_rule_id": {
+            "type": "string",
+            "enum": [
+              "PROFILE_SURFACE_DERIVED_AREA",
+              "NCCM_SPATIAL_KNOWN_AREA_SUM"
+            ]
+          },
+          "applicable_rule_prefix": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "type": "string",
+            "const": "DISABLED_UNVERIFIED_AUTHORITY"
+          },
+          "disposition": {
+            "type": "string",
+            "const": "CREATOR_DECISION_REQUIRED"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "patch_rule_id",
+          "applicable_rule_prefix",
+          "status",
+          "disposition",
+          "reason"
         ],
         "additionalProperties": false
       }
@@ -264,14 +332,89 @@
             "type": "string",
             "enum": [
               "PROFILE_ANCESTRY_DERIVED_HEADCOUNT",
-              "PROFILE_HABITAT_DERIVED_RESIDENTS",
-              "PROFILE_SURFACE_DERIVED_AREA",
-              "NCCM_SPATIAL_KNOWN_AREA_SUM"
+              "PROFILE_HABITAT_DERIVED_RESIDENTS"
             ]
           },
           "source_defined_owner": {
             "type": "string",
             "minLength": 1
+          },
+          "generator_contract": {
+            "type": "object",
+            "properties": {
+              "owner_repository": {
+                "type": "string",
+                "enum": [
+                  "Reltroner/reltroner-studio",
+                  "Reltroner/reltroner-studio-remodeling"
+                ]
+              },
+              "owner_commit_sha": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              },
+              "generator_path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "generator_blob_sha": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              },
+              "contract_version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "formula": {
+                "type": "string",
+                "minLength": 1
+              },
+              "unit": {
+                "type": "string",
+                "minLength": 1
+              },
+              "denominator": {
+                "type": "string",
+                "minLength": 1
+              },
+              "precision_decimals": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "rounding_mode": {
+                "type": "string",
+                "const": "TO_FIXED_DECIMAL"
+              },
+              "canon_status": {
+                "type": "string",
+                "minLength": 1
+              },
+              "target_scope": {
+                "type": "string",
+                "minLength": 1
+              },
+              "compatible": {
+                "type": "boolean",
+                "const": true
+              }
+            },
+            "required": [
+              "owner_repository",
+              "owner_commit_sha",
+              "generator_path",
+              "generator_blob_sha",
+              "contract_version",
+              "formula",
+              "unit",
+              "denominator",
+              "precision_decimals",
+              "rounding_mode",
+              "canon_status",
+              "target_scope",
+              "compatible"
+            ],
+            "additionalProperties": false
           },
           "authoritative_inputs": {
             "minItems": 1,
@@ -358,11 +501,34 @@
                 "type": "boolean",
                 "const": true
               },
+              "raw_byte_prefix_preserved": {
+                "type": "boolean",
+                "const": true
+              },
+              "raw_byte_suffix_preserved": {
+                "type": "boolean",
+                "const": true
+              },
               "source_structure_valid": {
                 "type": "boolean",
                 "const": true
               },
+              "exact_target_locator_matched": {
+                "type": "boolean",
+                "const": true
+              },
               "reextracted_value_matches": {
+                "type": "boolean",
+                "const": true
+              },
+              "reextracted_observed_value": {
+                "type": "number"
+              },
+              "reextracted_observed_raw": {
+                "type": "string",
+                "minLength": 1
+              },
+              "operand_signature_matched": {
                 "type": "boolean",
                 "const": true
               },
@@ -374,6 +540,10 @@
                 "type": "string",
                 "const": "EXECUTED_PASS"
               },
+              "simulated_lifecycle_transition": {
+                "type": "string",
+                "const": "SIMULATED_RESOLVED_VERIFIED"
+              },
               "issue_resolved_verified": {
                 "type": "boolean",
                 "const": true
@@ -382,6 +552,18 @@
                 "type": "number",
                 "const": 0
               },
+              "new_extraction_failure_identities": {
+                "type": "number",
+                "const": 0
+              },
+              "new_qa_or_composition_failures": {
+                "type": "number",
+                "const": 0
+              },
+              "coverage_degradation_detected": {
+                "type": "boolean",
+                "const": false
+              },
               "idempotent_second_pass_proposals": {
                 "type": "number",
                 "const": 0
@@ -389,6 +571,37 @@
               "deterministic": {
                 "type": "boolean",
                 "const": true
+              },
+              "verification_scope": {
+                "type": "object",
+                "properties": {
+                  "scope_kind": {
+                    "type": "string",
+                    "const": "SIMULATED_STATISTICS_IN_MEMORY_SUBSET"
+                  },
+                  "executed_checks": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "not_executed_checks": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "required": [
+                  "scope_kind",
+                  "executed_checks",
+                  "not_executed_checks"
+                ],
+                "additionalProperties": false
               },
               "simulation_disclaimer": {
                 "type": "string",
@@ -402,14 +615,25 @@
               "target_blob_matched",
               "field_only_changed",
               "unrelated_bytes_preserved",
+              "raw_byte_prefix_preserved",
+              "raw_byte_suffix_preserved",
               "source_structure_valid",
+              "exact_target_locator_matched",
               "reextracted_value_matches",
+              "reextracted_observed_value",
+              "reextracted_observed_raw",
+              "operand_signature_matched",
               "invariant_before",
               "invariant_after",
+              "simulated_lifecycle_transition",
               "issue_resolved_verified",
               "new_verified_contradictions",
+              "new_extraction_failure_identities",
+              "new_qa_or_composition_failures",
+              "coverage_degradation_detected",
               "idempotent_second_pass_proposals",
               "deterministic",
+              "verification_scope",
               "simulation_disclaimer"
             ],
             "additionalProperties": false
@@ -468,6 +692,7 @@
           "applicable_rule",
           "patch_rule_id",
           "source_defined_owner",
+          "generator_contract",
           "authoritative_inputs",
           "proposed_diff",
           "validation_plan",
@@ -502,14 +727,23 @@
               "INTENTIONAL_AMBIGUITY",
               "REMODELING_PROPOSAL_DIVERGENCE",
               "FORGED_BUNDLE_FLAG",
+              "FORGED_BUNDLE_OPERANDS",
               "STALE_SOURCE_OR_BLOB",
               "STALE_EVIDENCE_REVISION",
               "COVERAGE_LOST_INELIGIBLE",
+              "UNVERIFIED_GENERATED_FIELD_AUTHORITY",
+              "GENERATOR_CONTRACT_INCOMPATIBLE",
               "UNSUPPORTED_FIELD_LOCATOR",
+              "AMBIGUOUS_FIELD_LOCATOR",
+              "UNSUPPORTED_ENCODING_OR_STRUCTURE",
               "AMBIGUOUS_INPUT_OUTPUT_DIRECTION",
               "RATIFIED_INPUT_MISMATCH",
               "ROUND_TRIP_NEW_CONTRADICTION",
               "ROUND_TRIP_INVARIANT_NOT_RESOLVED",
+              "ROUND_TRIP_EXTRACTION_REGRESSION",
+              "ROUND_TRIP_COVERAGE_DEGRADATION",
+              "ROUND_TRIP_QA_OR_COMPOSITION_FAILURE",
+              "ROUND_TRIP_UNRELATED_CHANGE",
               "ROUND_TRIP_NOT_IDEMPOTENT",
               "UNSUPPORTED_RULE"
             ]
@@ -547,6 +781,7 @@
     "sources",
     "write_back_boundary",
     "supported_rules",
+    "deferred_rules",
     "summary",
     "proposals",
     "rejected_candidates",

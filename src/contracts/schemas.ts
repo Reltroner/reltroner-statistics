@@ -43,6 +43,7 @@ import {
   REMEDIATION_SCHEMA,
 } from '../domain/remediation.ts';
 import {
+  DEFERRED_PATCH_RULE_IDS,
   PATCH_PROPOSAL_SCHEMA,
   PATCH_REJECTION_REASONS,
   SUPPORTED_PATCH_RULE_IDS,
@@ -787,6 +788,11 @@ export const PublishedFactAuditCoverageSchema = z.object({
     locator: z.string(),
     status: z.enum(INVARIANT_EVALUATION_STATUSES),
     detail: z.string(),
+    observed_value: finite.nullable().optional(),
+    observed_raw: z.string().nullable().optional(),
+    expected_value: finite.nullable().optional(),
+    operand_signature: z.string().nullable().optional(),
+    context_scope: z.string().nullable().optional(),
   })).optional(),
   rule_executions: z.array(z.object({
     rule_id: z.string(),
@@ -1231,6 +1237,28 @@ export const PatchAuthoritativeInputSchema = z.object({
   unit: z.string().min(1),
 });
 
+export const PatchGeneratorContractProvenanceSchema = z.object({
+  owner_repository: z.enum(['Reltroner/reltroner-studio', 'Reltroner/reltroner-studio-remodeling']),
+  owner_commit_sha: sha,
+  generator_path: z.string().min(1),
+  generator_blob_sha: sha,
+  contract_version: z.string().min(1),
+  formula: z.string().min(1),
+  unit: z.string().min(1),
+  denominator: z.string().min(1),
+  precision_decimals: z.number().int().nonnegative(),
+  rounding_mode: z.literal('TO_FIXED_DECIMAL'),
+  canon_status: z.string().min(1),
+  target_scope: z.string().min(1),
+  compatible: z.literal(true),
+});
+
+export const PatchVerificationScopeSchema = z.object({
+  scope_kind: z.literal('SIMULATED_STATISTICS_IN_MEMORY_SUBSET'),
+  executed_checks: z.array(z.string().min(1)).min(1),
+  not_executed_checks: z.array(z.string().min(1)).min(1),
+});
+
 export const PatchDryRunVerificationSchema = z.object({
   simulated_only: z.literal(true),
   simulated_commit_not_published: z.literal(true),
@@ -1238,14 +1266,25 @@ export const PatchDryRunVerificationSchema = z.object({
   target_blob_matched: z.literal(true),
   field_only_changed: z.literal(true),
   unrelated_bytes_preserved: z.literal(true),
+  raw_byte_prefix_preserved: z.literal(true),
+  raw_byte_suffix_preserved: z.literal(true),
   source_structure_valid: z.literal(true),
+  exact_target_locator_matched: z.literal(true),
   reextracted_value_matches: z.literal(true),
+  reextracted_observed_value: finite,
+  reextracted_observed_raw: z.string().min(1),
+  operand_signature_matched: z.literal(true),
   invariant_before: z.literal('EXECUTED_FAIL'),
   invariant_after: z.literal('EXECUTED_PASS'),
+  simulated_lifecycle_transition: z.literal('SIMULATED_RESOLVED_VERIFIED'),
   issue_resolved_verified: z.literal(true),
   new_verified_contradictions: z.literal(0),
+  new_extraction_failure_identities: z.literal(0),
+  new_qa_or_composition_failures: z.literal(0),
+  coverage_degradation_detected: z.literal(false),
   idempotent_second_pass_proposals: z.literal(0),
   deterministic: z.literal(true),
+  verification_scope: PatchVerificationScopeSchema,
   simulation_disclaimer: z.string().min(1),
 });
 
@@ -1266,6 +1305,7 @@ export const PatchProposalSchema = z.object({
   applicable_rule: z.string().min(1),
   patch_rule_id: z.enum(SUPPORTED_PATCH_RULE_IDS),
   source_defined_owner: z.string().min(1),
+  generator_contract: PatchGeneratorContractProvenanceSchema,
   authoritative_inputs: z.array(PatchAuthoritativeInputSchema).min(1),
   proposed_diff: z.string().min(1),
   validation_plan: z.array(z.string().min(1)).min(1),
@@ -1292,9 +1332,23 @@ export const SupportedPatchRuleDescriptorSchema = z.object({
   patch_rule_id: z.enum(SUPPORTED_PATCH_RULE_IDS),
   applicable_rule_prefix: z.string().min(1),
   source_defined_owner: z.string().min(1),
+  generator_path: z.string().min(1),
   target_field_scope: z.string().min(1),
   authoritative_input_sources: z.array(z.string().min(1)).min(1),
   formula: z.string().min(1),
+  unit: z.string().min(1),
+  denominator: z.string().min(1),
+  precision_decimals: z.number().int().nonnegative(),
+  canon_status_requirement: z.string().min(1),
+  contract_version: z.string().min(1),
+});
+
+export const DeferredPatchRuleDescriptorSchema = z.object({
+  patch_rule_id: z.enum(DEFERRED_PATCH_RULE_IDS),
+  applicable_rule_prefix: z.string().min(1),
+  status: z.literal('DISABLED_UNVERIFIED_AUTHORITY'),
+  disposition: z.literal('CREATOR_DECISION_REQUIRED'),
+  reason: z.string().min(1),
 });
 
 export const PatchProposalArtifactSchema = z.object({
@@ -1315,6 +1369,7 @@ export const PatchProposalArtifactSchema = z.object({
     phase_e3_canon_ratification: z.literal('NOT_IMPLEMENTED_DEFERRED'),
   }),
   supported_rules: z.array(SupportedPatchRuleDescriptorSchema),
+  deferred_rules: z.array(DeferredPatchRuleDescriptorSchema),
   summary: z.object({
     total_bundles_inspected: z.number().int().nonnegative(),
     eligible_bundles_evaluated: z.number().int().nonnegative(),
