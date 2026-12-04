@@ -43,6 +43,12 @@ import {
   REMEDIATION_SCHEMA,
 } from '../domain/remediation.ts';
 import {
+  DEFERRED_PATCH_RULE_IDS,
+  PATCH_PROPOSAL_SCHEMA,
+  PATCH_REJECTION_REASONS,
+  SUPPORTED_PATCH_RULE_IDS,
+} from '../domain/patch-proposal.ts';
+import {
   CONSEQUENCE_DIMENSIONS,
   DECISION_CANON_STATUSES,
   DECISION_NODE_TYPES,
@@ -782,6 +788,11 @@ export const PublishedFactAuditCoverageSchema = z.object({
     locator: z.string(),
     status: z.enum(INVARIANT_EVALUATION_STATUSES),
     detail: z.string(),
+    observed_value: finite.nullable().optional(),
+    observed_raw: z.string().nullable().optional(),
+    expected_value: finite.nullable().optional(),
+    operand_signature: z.string().nullable().optional(),
+    context_scope: z.string().nullable().optional(),
   })).optional(),
   rule_executions: z.array(z.object({
     rule_id: z.string(),
@@ -1072,6 +1083,7 @@ export const DiagnosticReportArtifactSchema = z.object({
     local_artifacts_intact: z.boolean(),
     local_manifest_sha256: sha256.nullable(),
     production_deployment_untouched: z.literal(true),
+    production_deployment_verification: z.literal('NOT_INDEPENDENTLY_VERIFIED_LOCAL_FAILURE_ONLY').optional(),
     limitation_note: z.string().min(1),
   }),
   suggested_human_review_action: z.string().min(1),
@@ -1208,6 +1220,175 @@ export const RemediationEvidenceArtifactSchema = z.object({
   'remediation summary counts must match bundles and coverage_lost_exclusions',
 );
 
+export const PatchTypedValueSchema = z.object({
+  type: z.literal('number'),
+  value: finite,
+  raw_text: z.string().min(1),
+  unit: z.string().min(1),
+});
+
+export const PatchAuthoritativeInputSchema = z.object({
+  label: z.string().min(1),
+  path: z.string().min(1),
+  locator: z.string().min(1),
+  commit_sha: sha,
+  blob_sha: sha,
+  value: finite,
+  unit: z.string().min(1),
+});
+
+export const PatchGeneratorContractProvenanceSchema = z.object({
+  owner_repository: z.enum(['Reltroner/reltroner-studio', 'Reltroner/reltroner-studio-remodeling']),
+  owner_commit_sha: sha,
+  generator_path: z.string().min(1),
+  generator_blob_sha: sha,
+  contract_version: z.string().min(1),
+  formula: z.string().min(1),
+  unit: z.string().min(1),
+  denominator: z.string().min(1),
+  precision_decimals: z.number().int().nonnegative(),
+  rounding_mode: z.literal('TO_FIXED_DECIMAL'),
+  canon_status: z.string().min(1),
+  target_scope: z.string().min(1),
+  compatible: z.literal(true),
+});
+
+export const PatchVerificationScopeSchema = z.object({
+  scope_kind: z.literal('SIMULATED_STATISTICS_IN_MEMORY_SUBSET'),
+  executed_checks: z.array(z.string().min(1)).min(1),
+  not_executed_checks: z.array(z.string().min(1)).min(1),
+});
+
+export const PatchDryRunVerificationSchema = z.object({
+  simulated_only: z.literal(true),
+  simulated_commit_not_published: z.literal(true),
+  simulated_overlay_blob_sha: sha,
+  target_blob_matched: z.literal(true),
+  field_only_changed: z.literal(true),
+  unrelated_bytes_preserved: z.literal(true),
+  raw_byte_prefix_preserved: z.literal(true),
+  raw_byte_suffix_preserved: z.literal(true),
+  source_structure_valid: z.literal(true),
+  exact_target_locator_matched: z.literal(true),
+  reextracted_value_matches: z.literal(true),
+  reextracted_observed_value: finite,
+  reextracted_observed_raw: z.string().min(1),
+  operand_signature_matched: z.literal(true),
+  invariant_before: z.literal('EXECUTED_FAIL'),
+  invariant_after: z.literal('EXECUTED_PASS'),
+  simulated_lifecycle_transition: z.literal('SIMULATED_RESOLVED_VERIFIED'),
+  issue_resolved_verified: z.literal(true),
+  new_verified_contradictions: z.literal(0),
+  new_extraction_failure_identities: z.literal(0),
+  new_qa_or_composition_failures: z.literal(0),
+  coverage_degradation_detected: z.literal(false),
+  idempotent_second_pass_proposals: z.literal(0),
+  deterministic: z.literal(true),
+  verification_scope: PatchVerificationScopeSchema,
+  simulation_disclaimer: z.string().min(1),
+});
+
+const proposalPatchId = z.string().regex(/^PCH-[0-9A-F]{12}$/);
+
+export const PatchProposalSchema = z.object({
+  proposal_id: proposalPatchId,
+  source_bundle_id: bundleId,
+  issue_id: issueId,
+  evidence_revision: evidenceRev,
+  target_repository: z.literal('Reltroner/reltroner-studio'),
+  target_commit_sha: sha,
+  target_path: z.string().min(1),
+  expected_original_blob_sha: sha,
+  field_locator: z.string().min(1),
+  original_value: PatchTypedValueSchema,
+  replacement_value: PatchTypedValueSchema,
+  applicable_rule: z.string().min(1),
+  patch_rule_id: z.enum(SUPPORTED_PATCH_RULE_IDS),
+  source_defined_owner: z.string().min(1),
+  generator_contract: PatchGeneratorContractProvenanceSchema,
+  authoritative_inputs: z.array(PatchAuthoritativeInputSchema).min(1),
+  proposed_diff: z.string().min(1),
+  validation_plan: z.array(z.string().min(1)).min(1),
+  dry_run_verification: PatchDryRunVerificationSchema,
+  write_back_status: z.object({
+    dry_run_only: z.literal(true),
+    source_writes_enabled: z.literal(false),
+    patch_applied_to_source: z.literal(false),
+    automated_pr_created: z.literal(false),
+    write_credentials_present: z.literal(false),
+    canon_ratified: z.literal(false),
+  }),
+});
+
+export const RejectedPatchCandidateSchema = z.object({
+  source_bundle_id: bundleId,
+  issue_id: issueId,
+  applicable_rule: z.string().min(1),
+  reason_code: z.enum(PATCH_REJECTION_REASONS),
+  detail: z.string().min(1),
+});
+
+export const SupportedPatchRuleDescriptorSchema = z.object({
+  patch_rule_id: z.enum(SUPPORTED_PATCH_RULE_IDS),
+  applicable_rule_prefix: z.string().min(1),
+  source_defined_owner: z.string().min(1),
+  generator_path: z.string().min(1),
+  target_field_scope: z.string().min(1),
+  authoritative_input_sources: z.array(z.string().min(1)).min(1),
+  formula: z.string().min(1),
+  unit: z.string().min(1),
+  denominator: z.string().min(1),
+  precision_decimals: z.number().int().nonnegative(),
+  canon_status_requirement: z.string().min(1),
+  contract_version: z.string().min(1),
+});
+
+export const DeferredPatchRuleDescriptorSchema = z.object({
+  patch_rule_id: z.enum(DEFERRED_PATCH_RULE_IDS),
+  applicable_rule_prefix: z.string().min(1),
+  status: z.literal('DISABLED_UNVERIFIED_AUTHORITY'),
+  disposition: z.literal('CREATOR_DECISION_REQUIRED'),
+  reason: z.string().min(1),
+});
+
+export const PatchProposalArtifactSchema = z.object({
+  schema_version: z.literal(PATCH_PROPOSAL_SCHEMA),
+  rules_version: z.string().min(1),
+  generated_at: z.string(),
+  sources: z.object({
+    production_commit_sha: sha,
+    remodeling_commit_sha: sha,
+  }),
+  write_back_boundary: z.object({
+    dry_run_only: z.literal(true),
+    source_writes_enabled: z.literal(false),
+    automated_pr_creation_enabled: z.literal(false),
+    write_credentials_required: z.literal(false),
+    phase_e1_scope: z.literal('DRY_RUN_VERIFIED_PROPOSALS_ONLY'),
+    phase_e2_pr_automation: z.literal('NOT_IMPLEMENTED_DEFERRED'),
+    phase_e3_canon_ratification: z.literal('NOT_IMPLEMENTED_DEFERRED'),
+  }),
+  supported_rules: z.array(SupportedPatchRuleDescriptorSchema),
+  deferred_rules: z.array(DeferredPatchRuleDescriptorSchema),
+  summary: z.object({
+    total_bundles_inspected: z.number().int().nonnegative(),
+    eligible_bundles_evaluated: z.number().int().nonnegative(),
+    verified_proposals: z.number().int().nonnegative(),
+    rejected_candidates: z.number().int().nonnegative(),
+    empty_proposal_set_valid: z.boolean(),
+  }),
+  proposals: z.array(PatchProposalSchema),
+  rejected_candidates: z.array(RejectedPatchCandidateSchema),
+  limitations: z.array(z.string()),
+  semantic_digest: sha256,
+}).refine(
+  (p) =>
+    p.summary.verified_proposals === p.proposals.length
+    && p.summary.rejected_candidates === p.rejected_candidates.length
+    && p.summary.verified_proposals + p.summary.rejected_candidates === p.summary.total_bundles_inspected,
+  'patch proposal summary counts must match proposals and rejected_candidates',
+);
+
 export const JSON_SCHEMA_EXPORTS = Object.freeze({
   'audit.schema.json': AuditSchema,
   'observations.schema.json': StatisticsDatasetSchema,
@@ -1219,6 +1400,7 @@ export const JSON_SCHEMA_EXPORTS = Object.freeze({
   'lifecycle.schema.json': FindingLifecycleArtifactSchema,
   'diagnostic.schema.json': DiagnosticReportArtifactSchema,
   'remediation.schema.json': RemediationEvidenceArtifactSchema,
+  'patch-proposals.schema.json': PatchProposalArtifactSchema,
   'decisions.schema.json': DecisionArtifactSchema,
   'composition.schema.json': CompositionSchema,
   'page-context.schema.json': PageContextSchema,

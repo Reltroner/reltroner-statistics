@@ -125,6 +125,7 @@
         "creative",
         "lifecycle",
         "remediation",
+        "patch_proposals",
         "analytics",
         "decisions",
         "contracts",
@@ -222,6 +223,10 @@
         "production_deployment_untouched": {
           "type": "boolean",
           "const": true
+        },
+        "production_deployment_verification": {
+          "type": "string",
+          "const": "NOT_INDEPENDENTLY_VERIFIED_LOCAL_FAILURE_ONLY"
         },
         "limitation_note": {
           "type": "string",

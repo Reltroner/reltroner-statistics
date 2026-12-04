@@ -103,9 +103,35 @@ export interface RemediationEvidenceBundle {
   auto_remediation_authorized: false;
 }
 
+export type EvidenceFreshnessStatus =
+  | 'FRESH_EVIDENCE'
+  | 'STALE_EVIDENCE_REVISION'
+  | 'ISSUE_NO_LONGER_ACTIVE'
+  | 'COVERAGE_LOST_INELIGIBLE'
+  | 'SOURCE_COMMIT_MISMATCH'
+  | 'SOURCE_BLOB_MISMATCH';
+
 export interface RemediationBundleFreshnessResult {
+  /** True ONLY when evidence is fresh AND live re-assessment proves deterministic eligibility (never trusts caller booleans). */
   valid: boolean;
-  status: 'FRESH_ELIGIBLE' | 'STALE_EVIDENCE_REVISION' | 'ISSUE_NO_LONGER_ACTIVE' | 'COVERAGE_LOST_INELIGIBLE' | 'SOURCE_COMMIT_MISMATCH';
+  /** Separate evidence freshness flag (independent of deterministic patch eligibility or write authorization). */
+  evidence_fresh: boolean;
+  evidence_freshness_status: EvidenceFreshnessStatus;
+  /** Eligibility recomputed live from current authoritative finding & source ownership (never trusted from caller bundle). */
+  reassessed_eligibility: RemediationEligibilityStatus | null;
+  /** True ONLY when live re-assessment confirms an unambiguous source-defined generated-field discrepancy. */
+  deterministic_eligible: boolean;
+  /** Write authorization is strictly separate from freshness & eligibility and always false in D.6 and E.1 dry-run. */
+  write_authorized: false;
+  status:
+    | 'FRESH_ELIGIBLE'
+    | 'FRESH_INELIGIBLE_NON_DETERMINISTIC'
+    | 'FORGED_BUNDLE_ELIGIBILITY_REJECTED'
+    | 'STALE_EVIDENCE_REVISION'
+    | 'ISSUE_NO_LONGER_ACTIVE'
+    | 'COVERAGE_LOST_INELIGIBLE'
+    | 'SOURCE_COMMIT_MISMATCH'
+    | 'SOURCE_BLOB_MISMATCH';
   reason: string;
   bundle_issue_id: string;
   bundle_evidence_revision: string;

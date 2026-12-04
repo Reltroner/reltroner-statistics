@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ArtifactManifestSchema, DiagnosticReportArtifactSchema } from '../contracts/schemas.ts';
 import type { DiagnosticReportArtifact } from '../domain/diagnostics.ts';
-import { renderDiagnosticMarkdownSummary } from '../engine/diagnostics.ts';
+import { formatSanitizedErrorMessage, renderDiagnosticMarkdownSummary } from '../engine/diagnostics.ts';
 import { sha256Hex } from '../engine/git-objects.ts';
 
 export interface LastKnownGoodState {
@@ -72,10 +72,45 @@ export function readLastKnownGoodManifest(artifactsDir: string): LastKnownGoodSt
   };
 }
 
+/**
+ * Resolve a path through symlinks / Windows junctions / reparse points by finding the deepest
+ * existing ancestor via `fs.realpathSync.native` and re-attaching any not-yet-created tail segments.
+ */
+function resolveRealCanonical(targetPath: string): string {
+  const abs = path.resolve(targetPath);
+  const tail: string[] = [];
+  let cursor = abs;
+  while (!fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    tail.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  let realBase = cursor;
+  if (fs.existsSync(cursor)) {
+    try {
+      realBase = fs.realpathSync.native ? fs.realpathSync.native(cursor) : fs.realpathSync(cursor);
+    } catch {
+      realBase = path.resolve(cursor);
+    }
+  }
+  const combined = tail.length > 0 ? path.join(realBase, ...tail) : realBase;
+  const normalized = path.normalize(combined).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
 function isSameOrInside(candidate: string, forbidden: string): boolean {
-  const c = path.resolve(candidate);
-  const f = path.resolve(forbidden);
-  return c === f || c.startsWith(`${f}${path.sep}`);
+  const cLex = path.normalize(path.resolve(candidate)).replace(/[\\/]+$/, '');
+  const fLex = path.normalize(path.resolve(forbidden)).replace(/[\\/]+$/, '');
+  const cmp = (a: string, b: string) => {
+    const lhs = process.platform === 'win32' ? a.toLowerCase() : a;
+    const rhs = process.platform === 'win32' ? b.toLowerCase() : b;
+    return lhs === rhs || lhs.startsWith(`${rhs}${path.sep}`);
+  };
+  if (cmp(cLex, fLex)) return true;
+  const cReal = resolveRealCanonical(candidate);
+  const fReal = resolveRealCanonical(forbidden);
+  return cmp(cReal, fReal);
 }
 
 function writeTextAtomic(file: string, content: string): void {
@@ -85,29 +120,114 @@ function writeTextAtomic(file: string, content: string): void {
   fs.renameSync(tmp, file);
 }
 
+export interface PromoteStagingOps {
+  existsSync?: typeof fs.existsSync;
+  rmSync?: typeof fs.rmSync;
+  renameSync?: typeof fs.renameSync;
+}
+
+export interface PromoteStagingResult {
+  promoted: boolean;
+  rolled_back: boolean;
+  live_manifest_sha256: string | null;
+}
+
+/**
+ * Promote verified `stagingDir` into `liveDir` while preserving `previousDir` as backup and
+ * automatically rolling back `previousDir -> liveDir` if step 2 (`stagingDir -> liveDir`) fails
+ * after step 1 (`liveDir -> previousDir`) succeeded.
+ */
+export function promoteStagingArtifacts(input: {
+  stagingDir: string;
+  liveDir: string;
+  previousDir: string;
+  ops?: PromoteStagingOps;
+}): PromoteStagingResult {
+  const existsSync = input.ops?.existsSync ?? fs.existsSync;
+  const rmSync = input.ops?.rmSync ?? fs.rmSync;
+  const renameSync = input.ops?.renameSync ?? fs.renameSync;
+
+  const stagedState = readLastKnownGoodManifest(input.stagingDir);
+  if (!stagedState.local_artifacts_intact) {
+    throw new Error('Refusing to promote staging artifacts: staged manifest or checksums are invalid.');
+  }
+
+  const hadLive = existsSync(input.liveDir);
+  let movedLiveToPrevious = false;
+  if (hadLive) {
+    rmSync(input.previousDir, { recursive: true, force: true });
+    renameSync(input.liveDir, input.previousDir);
+    movedLiveToPrevious = true;
+  }
+
+  try {
+    renameSync(input.stagingDir, input.liveDir);
+    return {
+      promoted: true,
+      rolled_back: false,
+      live_manifest_sha256: stagedState.manifest_sha256,
+    };
+  } catch (promoteErr) {
+    let rollbackError: unknown = null;
+    if (movedLiveToPrevious && !existsSync(input.liveDir) && existsSync(input.previousDir)) {
+      try {
+        renameSync(input.previousDir, input.liveDir);
+      } catch (rbErr) {
+        rollbackError = rbErr;
+      }
+    }
+    const baseMsg = formatSanitizedErrorMessage(promoteErr, 600);
+    if (rollbackError) {
+      throw new Error(
+        `Artifact promotion failed (${baseMsg}) and rollback failed (${formatSanitizedErrorMessage(rollbackError, 300)}).`,
+      );
+    }
+    throw new Error(
+      `Artifact promotion failed (${baseMsg}); previous local artifacts were restored intact.`,
+    );
+  }
+}
+
 /**
  * Schema-validate and write `pipeline-diagnostic.json` and `diagnostic-summary.md` strictly
- * into an isolated diagnostics directory outside `artifacts/` and `dist/`.
+ * into an isolated diagnostics directory outside `artifacts/`, `artifacts.previous/`, and `dist/`
+ * (including symlink/reparse-point and Windows case-insensitive path-alias checks).
  */
 export function writePipelineDiagnosticReport(input: {
   diagnosticsDir: string;
   artifactsDir: string;
+  previousArtifactsDir?: string;
   distDir?: string;
   report: DiagnosticReportArtifact;
 }): { jsonPath: string; markdownPath: string } {
   if (isSameOrInside(input.diagnosticsDir, input.artifactsDir)) {
     throw new Error('Diagnostic output directory must remain strictly isolated outside artifacts/.');
   }
+  if (input.previousArtifactsDir && isSameOrInside(input.diagnosticsDir, input.previousArtifactsDir)) {
+    throw new Error('Diagnostic output directory must remain strictly isolated outside artifacts.previous/.');
+  }
   if (input.distDir && isSameOrInside(input.diagnosticsDir, input.distDir)) {
     throw new Error('Diagnostic output directory must remain strictly isolated outside dist/.');
   }
 
-  const validated = DiagnosticReportArtifactSchema.parse(input.report) as DiagnosticReportArtifact;
-  fs.mkdirSync(input.diagnosticsDir, { recursive: true });
-  const jsonPath = path.join(input.diagnosticsDir, 'pipeline-diagnostic.json');
-  const markdownPath = path.join(input.diagnosticsDir, 'diagnostic-summary.md');
+  try {
+    const validated = DiagnosticReportArtifactSchema.parse(input.report) as DiagnosticReportArtifact;
+    fs.mkdirSync(input.diagnosticsDir, { recursive: true });
+    // Re-verify post-creation real path in case an intermediate component is a symlink/junction.
+    if (
+      isSameOrInside(input.diagnosticsDir, input.artifactsDir)
+      || (input.previousArtifactsDir && isSameOrInside(input.diagnosticsDir, input.previousArtifactsDir))
+      || (input.distDir && isSameOrInside(input.diagnosticsDir, input.distDir))
+    ) {
+      throw new Error('Resolved diagnostic directory aliases a protected artifact or dist path.');
+    }
+    const jsonPath = path.join(input.diagnosticsDir, 'pipeline-diagnostic.json');
+    const markdownPath = path.join(input.diagnosticsDir, 'diagnostic-summary.md');
 
-  writeTextAtomic(jsonPath, `${JSON.stringify(validated, null, 2)}\n`);
-  writeTextAtomic(markdownPath, renderDiagnosticMarkdownSummary(validated));
-  return { jsonPath, markdownPath };
+    writeTextAtomic(jsonPath, `${JSON.stringify(validated, null, 2)}\n`);
+    writeTextAtomic(markdownPath, renderDiagnosticMarkdownSummary(validated));
+    return { jsonPath, markdownPath };
+  } catch (err) {
+    throw new Error(`Diagnostic emission failed: ${formatSanitizedErrorMessage(err, 600)}`);
+  }
 }

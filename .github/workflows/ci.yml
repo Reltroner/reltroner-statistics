@@ -159,6 +159,9 @@ jobs:
         if: failure()
         shell: bash
         run: |
+          if [ ! -f diagnostics/pipeline-diagnostic.json ] && [ -d node_modules ]; then
+            node scripts/emit-diagnostic.ts --if-missing --stage build --code CI_SITE_GATE_FAILED --message "CI site job failed outside scripts/pipeline.ts (typecheck, static build, runtime, or browser acceptance gate)."
+          fi
           if [ -f diagnostics/diagnostic-summary.md ]; then
             cat diagnostics/diagnostic-summary.md >> "$GITHUB_STEP_SUMMARY"
           else
@@ -166,7 +169,7 @@ jobs:
               echo "### Diagnostic Failure Report — \`CI_SITE_GATE_FAILED\`"
               echo "- **Status:** \`DEGRADED_RUN_BLOCKED\` | **Publication eligibility:** \`BLOCKED_FOR_PUBLICATION\`"
               echo "- **Statistics commit:** \`${GITHUB_SHA}\` | **Run ID:** \`gh-run-${GITHUB_RUN_ID}\`"
-              echo "- **Last-known-good preserved:** \`production_deployment_untouched=true\` (downstream publish job is strictly skipped)."
+              echo "- **Production deployment boundary:** no deployment attempted by failed run (downstream publish job is strictly skipped; live production identity not independently verified by this fallback summary)."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Phase D.6 — upload isolated diagnostic failure report (non-deployable)

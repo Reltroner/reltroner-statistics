@@ -266,6 +266,44 @@ export {
   getAiAdapterStatus,
   generateDeterministicIdeation,
 };
+export {
+  PHASE_E1_DEFERRED_RULES,
+  PHASE_E1_SUPPORTED_RULES,
+  PHASE_E1_VERIFICATION_SCOPE,
+  PROFILE_GENERATOR_PATH,
+  createSimulatedSnapshotOverlay,
+  generateVerifiedDryRunPatchProposals,
+  indexStrictUtf8Lines,
+  verifySimulatedRoundTripOutcome,
+  verifySourceGeneratorContract,
+  type GeneratePatchProposalsInput,
+  type SimulatedRoundTripCheckInput,
+  type SimulatedRoundTripCheckResult,
+} from './patch-generator.ts';
+export {
+  SOURCE_DEFINED_GENERATED_FIELD_RULES,
+  resolveSourceDefinedGeneratedRule,
+  type SourceDefinedGeneratedFieldRule,
+} from './remediation.ts';
+export {
+  DEFERRED_PATCH_RULE_IDS,
+  PATCH_PROPOSAL_SCHEMA,
+  PATCH_REJECTION_REASONS,
+  SUPPORTED_PATCH_RULE_IDS,
+  type DeferredPatchRuleDescriptor,
+  type DeferredPatchRuleId,
+  type PatchAuthoritativeInput,
+  type PatchDryRunVerification,
+  type PatchGeneratorContractProvenance,
+  type PatchProposal,
+  type PatchProposalArtifact,
+  type PatchRejectionReason,
+  type PatchTypedValue,
+  type PatchVerificationScope,
+  type RejectedPatchCandidate,
+  type SupportedPatchRuleDescriptor,
+  type SupportedPatchRuleId,
+} from '../../domain/patch-proposal.ts';
 export type {
   AspectDossierLink,
   AttributionEntityRef,

@@ -13,17 +13,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { z } from 'zod';
 import { verifyDeployment } from '../src/adapters/deployment.ts';
-import { readLastKnownGoodManifest, writePipelineDiagnosticReport } from '../src/adapters/diagnostic-writer.ts';
+import { promoteStagingArtifacts, readLastKnownGoodManifest, writePipelineDiagnosticReport } from '../src/adapters/diagnostic-writer.ts';
 import { loadVerifiedBaselineFromDir } from '../src/adapters/lifecycle-baseline.ts';
 import { loadGitHubSnapshot } from '../src/adapters/snapshot.ts';
-import { AnalyticsSchema, ArtifactManifestSchema, AuditSchema, CompositionSchema, CreativeArtifactSchema, DecisionArtifactSchema, FindingLifecycleArtifactSchema, GraphSchema, QaReportSchema, RemediationEvidenceArtifactSchema, StatisticsDatasetSchema } from '../src/contracts/schemas.ts';
+import { AnalyticsSchema, ArtifactManifestSchema, AuditSchema, CompositionSchema, CreativeArtifactSchema, DecisionArtifactSchema, FindingLifecycleArtifactSchema, GraphSchema, PatchProposalArtifactSchema, QaReportSchema, RemediationEvidenceArtifactSchema, StatisticsDatasetSchema } from '../src/contracts/schemas.ts';
 import type { DiagnosticFailureStage } from '../src/domain/diagnostics.ts';
 import { SHA_RE } from '../src/domain/source.ts';
 import { compareSources } from '../src/engine/comparator.ts';
-import { buildCreativeIntelligenceArtifact, buildRemediationEvidenceArtifact, computeFindingLifecycle } from '../src/engine/creative-intelligence/index.ts';
+import { buildCreativeIntelligenceArtifact, buildRemediationEvidenceArtifact, computeFindingLifecycle, generateVerifiedDryRunPatchProposals } from '../src/engine/creative-intelligence/index.ts';
 import { buildComposition } from '../src/engine/composition.ts';
 import { buildDecisionArtifact } from '../src/engine/decision-intelligence/index.ts';
-import { buildDiagnosticReport } from '../src/engine/diagnostics.ts';
+import { buildDiagnosticReport, formatSanitizedErrorMessage, sanitizeDiagnosticText } from '../src/engine/diagnostics.ts';
 import type { MlModel } from '../src/engine/decision-intelligence/ml.ts';
 import { sha256Hex } from '../src/engine/git-objects.ts';
 import { buildKnowledgeGraph } from '../src/engine/graph-builder.ts';
@@ -187,6 +187,27 @@ try {
   });
   log(steps.at(-1)!.detail);
 
+  // Phase E.1 dry-run verified patch proposals (strictly in-memory simulation; zero source writes or PR creation).
+  currentStage = 'patch_proposals';
+  const patchProposals = await generateVerifiedDryRunPatchProposals({
+    production,
+    remodeling,
+    audit,
+    creative,
+    remediation,
+    lifecycle,
+    qaRemodeling: qa.remodeling,
+    qaProduction: qa.production,
+    composition,
+    generated_at: audit.generated_at,
+  });
+  steps.push({
+    id: 'patch-proposals',
+    status: 'COMPLETED',
+    detail: `${patchProposals.summary.verified_proposals} verified dry-run proposals (${patchProposals.summary.eligible_bundles_evaluated} eligible evaluated, ${patchProposals.summary.rejected_candidates} rejected, dry_run_only=true), digest ${patchProposals.semantic_digest.slice(0, 16)}`,
+  });
+  log(steps.at(-1)!.detail);
+
   fs.rmSync(staging, { recursive: true, force: true });
   fs.mkdirSync(staging, { recursive: true });
   const write = (name: string, value: unknown) => writeJsonAtomic(path.join(staging, name), value);
@@ -197,6 +218,7 @@ try {
   write('creative.json', creative);
   write('lifecycle.json', lifecycle);
   write('remediation.json', remediation);
+  write('patch-proposals.json', patchProposals);
   write('composition.json', composition);
 
   currentStage = 'analytics';
@@ -209,9 +231,9 @@ try {
       '--charts-dir', path.join(staging, 'charts'), '--schemas', path.join(ROOT, 'analytics', 'schemas'),
     ], { cwd: ROOT, encoding: 'utf8' });
     if (res.status !== 0) {
-      process.stderr.write(res.stdout ?? '');
-      process.stderr.write(res.stderr ?? '');
-      throw new Error('Python analytics failed; artifacts were not published (last known good preserved).');
+      const sanitizedOut = sanitizeDiagnosticText(`${res.stdout ?? ''}\n${res.stderr ?? ''}`, 1500);
+      if (sanitizedOut) process.stderr.write(`${sanitizedOut}\n`);
+      throw new Error(`Python analytics failed (exit ${res.status ?? 'null'}); local last-known-good artifacts preserved.${sanitizedOut ? ` Detail: ${sanitizedOut.slice(0, 400)}` : ''}`);
     }
     steps.push({ id: 'analytics', status: 'COMPLETED', detail: (res.stdout ?? '').trim().split('\n').pop() ?? 'ok' });
     log(steps.at(-1)!.detail);
@@ -222,9 +244,9 @@ try {
       '--schemas', path.join(ROOT, 'analytics', 'schemas'),
     ], { cwd: ROOT, encoding: 'utf8' });
     if (figures.status !== 0) {
-      process.stderr.write(figures.stdout ?? '');
-      process.stderr.write(figures.stderr ?? '');
-      throw new Error('Composition Matplotlib chart generation failed; previous artifacts preserved.');
+      const sanitizedFig = sanitizeDiagnosticText(`${figures.stdout ?? ''}\n${figures.stderr ?? ''}`, 1500);
+      if (sanitizedFig) process.stderr.write(`${sanitizedFig}\n`);
+      throw new Error(`Composition Matplotlib chart generation failed (exit ${figures.status ?? 'null'}); local last-known-good artifacts preserved.${sanitizedFig ? ` Detail: ${sanitizedFig.slice(0, 400)}` : ''}`);
     }
     steps.push({ id: 'composition-matplotlib', status: 'COMPLETED', detail: (figures.stdout ?? '').trim().split('\n').pop() ?? 'ok' });
     log(steps.at(-1)!.detail);
@@ -266,7 +288,7 @@ try {
   // Contract gates: every artifact must validate before anything is published.
   currentStage = 'contracts';
   const gates: Array<[string, z.ZodType]> = [
-    ['audit.json', AuditSchema], ['observations.json', StatisticsDatasetSchema], ['qa.json', QaReportSchema], ['graph.json', GraphSchema], ['creative.json', CreativeArtifactSchema], ['lifecycle.json', FindingLifecycleArtifactSchema], ['remediation.json', RemediationEvidenceArtifactSchema], ['composition.json', CompositionSchema], ['decisions.json', DecisionArtifactSchema],
+    ['audit.json', AuditSchema], ['observations.json', StatisticsDatasetSchema], ['qa.json', QaReportSchema], ['graph.json', GraphSchema], ['creative.json', CreativeArtifactSchema], ['lifecycle.json', FindingLifecycleArtifactSchema], ['remediation.json', RemediationEvidenceArtifactSchema], ['patch-proposals.json', PatchProposalArtifactSchema], ['composition.json', CompositionSchema], ['decisions.json', DecisionArtifactSchema],
     ...(fs.existsSync(analyticsPath) ? [['analytics.json', AnalyticsSchema] as [string, z.ZodType]] : []),
   ];
   for (const [name, schema] of gates) {
@@ -296,11 +318,11 @@ try {
   ArtifactManifestSchema.parse(manifest);
   write('manifest.json', manifest);
 
-  if (fs.existsSync(live)) {
-    fs.rmSync(previous, { recursive: true, force: true });
-    fs.renameSync(live, previous);
-  }
-  fs.renameSync(staging, live);
+  promoteStagingArtifacts({
+    stagingDir: staging,
+    liveDir: live,
+    previousDir: previous,
+  });
   process.stdout.write(`${JSON.stringify({
     status: 'ARTIFACTS_GENERATED_NOT_DEPLOYED',
     production: production.identity.commit_sha,
@@ -336,13 +358,14 @@ try {
     const written = writePipelineDiagnosticReport({
       diagnosticsDir,
       artifactsDir: live,
+      previousArtifactsDir: previous,
       distDir: path.join(ROOT, 'dist'),
       report,
     });
     log(`DEGRADED_RUN_BLOCKED stage=${report.failure_stage} category=${report.failure_category} code=${report.failure_code} lkg_intact=${report.last_known_good_preserved.local_artifacts_intact} diagnostic=${written.jsonPath}`);
     log(`Sanitized detail: ${report.sanitized_explanation}`);
   } catch (diagErr) {
-    log(`DEGRADED_RUN_BLOCKED stage=${currentStage} (diagnostic emission error: ${diagErr instanceof Error ? diagErr.message : String(diagErr)})`);
+    log(`DEGRADED_RUN_BLOCKED stage=${currentStage} (diagnostic emission error: ${formatSanitizedErrorMessage(diagErr, 500)})`);
   }
   process.exit(1);
 }
