@@ -49,6 +49,14 @@ import {
   SUPPORTED_PATCH_RULE_IDS,
 } from '../domain/patch-proposal.ts';
 import {
+  WRITE_BACK_ACTIVATION_VARIABLE,
+  WRITE_BACK_DISPOSITIONS,
+  WRITE_BACK_POLICY_VERSION,
+  WRITE_BACK_PREFLIGHT_CHECK_IDS,
+  WRITE_BACK_PREFLIGHT_STATUSES,
+  WRITE_BACK_RECEIPT_SCHEMA,
+} from '../domain/write-back.ts';
+import {
   CONSEQUENCE_DIMENSIONS,
   DECISION_CANON_STATUSES,
   DECISION_NODE_TYPES,
@@ -1389,6 +1397,87 @@ export const PatchProposalArtifactSchema = z.object({
   'patch proposal summary counts must match proposals and rejected_candidates',
 );
 
+export const WriteBackGovernancePreflightReportSchema = z.object({
+  all_required_passed: z.boolean(),
+  blocking_check_ids: z.array(z.enum(WRITE_BACK_PREFLIGHT_CHECK_IDS)),
+  unverifiable_check_ids: z.array(z.enum(WRITE_BACK_PREFLIGHT_CHECK_IDS)),
+  checks: z.array(z.object({
+    id: z.enum(WRITE_BACK_PREFLIGHT_CHECK_IDS),
+    status: z.enum(WRITE_BACK_PREFLIGHT_STATUSES),
+    detail: z.string().min(1),
+  })).length(WRITE_BACK_PREFLIGHT_CHECK_IDS.length),
+}).refine(
+  (p) => p.all_required_passed === (p.blocking_check_ids.length === 0)
+    && p.blocking_check_ids.length === p.checks.filter((c) => c.status !== 'PASS').length
+    && p.unverifiable_check_ids.length === p.checks.filter((c) => c.status === 'UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE').length,
+  'governance_preflight summary lists must match all 15 check records',
+);
+
+export const WriteBackExecutionReceiptSchema = z.object({
+  schema_version: z.literal(WRITE_BACK_RECEIPT_SCHEMA),
+  policy_version: z.literal(WRITE_BACK_POLICY_VERSION),
+  run_id: z.string().min(1),
+  executed_at: z.string(),
+  disposition: z.enum(WRITE_BACK_DISPOSITIONS),
+  activation: z.object({
+    config_variable: z.literal(WRITE_BACK_ACTIVATION_VARIABLE),
+    raw_value_present: z.boolean(),
+    malformed_value: z.boolean(),
+    enabled: z.boolean(),
+    auto_publish_var_ignored: z.literal(true),
+    reason: z.string().min(1),
+  }),
+  provenance: z.object({
+    trusted_statistics_main_sha: sha.nullable(),
+    published_statistics_commit_sha: sha.nullable(),
+    artifact_provenance_verified: z.boolean(),
+    manifest_sha256: sha256.nullable(),
+    patch_proposals_digest: sha256.nullable(),
+    current_studio_main_sha: sha.nullable(),
+    current_remodeling_main_sha: sha.nullable(),
+  }),
+  governance_preflight: WriteBackGovernancePreflightReportSchema.optional(),
+  plan_digest: sha256.nullable().optional(),
+  token_provider_invoked: z.boolean().optional(),
+  evaluated_proposal_id: proposalPatchId.nullable(),
+  issue_id: issueId.nullable(),
+  evidence_revision: evidenceRev.nullable(),
+  semantic_correction_id: sha256.nullable(),
+  target_repository: z.string().min(1).nullable(),
+  target_path: z.string().min(1).nullable(),
+  expected_original_blob_sha: sha.nullable(),
+  expected_patched_blob_sha: sha.nullable(),
+  remote_action: z.object({
+    attempted: z.boolean(),
+    branch_name: z.string().min(1).nullable(),
+    branch_created: z.boolean(),
+    commit_sha: sha.nullable(),
+    pr_number: z.number().int().positive().nullable(),
+    pr_url: z.string().min(1).nullable(),
+    pr_draft: z.boolean().nullable(),
+    existing_pr_number: z.number().int().positive().nullable(),
+    existing_pr_url: z.string().min(1).nullable(),
+    existing_pr_status: z.enum(['OPEN_CURRENT', 'OPEN_STALE']).nullable(),
+    reconciliation_performed: z.boolean(),
+  }),
+  limits: z.object({
+    max_prs_per_run: z.literal(1),
+    prs_created_this_run: z.number().int().min(0).max(1),
+  }),
+  reason: z.string().min(1),
+  limitations: z.array(z.string().min(1)).min(1),
+  semantic_digest: sha256,
+}).refine(
+  (r) => (r.disposition === 'DRAFT_PR_CREATED') === (r.remote_action.pr_number !== null && r.remote_action.pr_draft === true && r.limits.prs_created_this_run === 1),
+  'DRAFT_PR_CREATED must confirm pr_number, pr_draft=true, and prs_created_this_run=1',
+).refine(
+  (r) => r.disposition !== 'DRAFT_PR_CREATED' || (r.governance_preflight?.all_required_passed === true && typeof r.plan_digest === 'string' && r.token_provider_invoked === true),
+  'DRAFT_PR_CREATED requires all 15 RS-WB-GOV-001 governance preflight checks to PASS, exact plan_digest, and verified token acquisition',
+).refine(
+  (r) => (r.disposition !== 'WRITE_BACK_DISABLED' && r.disposition !== 'NO_ELIGIBLE_PROPOSALS') || r.token_provider_invoked !== true,
+  'Disabled or empty-proposal executions must NEVER invoke the privileged token provider',
+);
+
 export const JSON_SCHEMA_EXPORTS = Object.freeze({
   'audit.schema.json': AuditSchema,
   'observations.schema.json': StatisticsDatasetSchema,
@@ -1401,6 +1490,7 @@ export const JSON_SCHEMA_EXPORTS = Object.freeze({
   'diagnostic.schema.json': DiagnosticReportArtifactSchema,
   'remediation.schema.json': RemediationEvidenceArtifactSchema,
   'patch-proposals.schema.json': PatchProposalArtifactSchema,
+  'write-back-receipt.schema.json': WriteBackExecutionReceiptSchema,
   'decisions.schema.json': DecisionArtifactSchema,
   'composition.schema.json': CompositionSchema,
   'page-context.schema.json': PageContextSchema,

@@ -1,0 +1,122 @@
+name: Controlled source write-back (Phase E.2 — default disabled)
+
+# RS-AUTO-INTEGRITY-009 Phase E.2 — Default-Disabled Controlled Draft-PR Automation.
+#
+# Governance boundaries:
+#  - Default disabled: requires repository variable STATISTICS_WRITE_BACK_ENABLED == 'true'.
+#    Absent, false, or malformed configuration completes cleanly as WRITE_BACK_DISABLED with zero writes.
+#  - Independent from STATISTICS_AUTO_PUBLISH_ENABLED (auto-publish NEVER implies write-back).
+#  - Never triggered by pull_request, pull_request_target, or arbitrary repository_dispatch payloads.
+#  - Strictly separates credential-free verification (`verify`) from privileged draft-PR submission (`submit_draft_pr`).
+#  - Authorized target: Reltroner/reltroner-studio generated country profile fields ONLY (draft PR, max 1/run, never main push, never auto-merge).
+
+on:
+  schedule:
+    # RS-WB-GOV-001 WB-G06 bounded daily read-only check. Remains completely disabled and
+    # incapable of source writes while STATISTICS_WRITE_BACK_ENABLED is unset or != 'true'.
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run_only:
+        description: 'Verify only without invoking privileged write-back submission (default true)'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: statistics-controlled-write-back
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Phase E.2 — credential-free write-back verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      disposition: ${{ steps.wb_verify.outputs.disposition }}
+      should_submit: ${{ steps.wb_verify.outputs.should_submit }}
+      plan_id: ${{ steps.wb_verify.outputs.plan_id }}
+      plan_digest: ${{ steps.wb_verify.outputs.plan_digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - name: Credential-free activation, provenance, and regeneration verification
+        id: wb_verify
+        env:
+          STATISTICS_WRITE_BACK_ENABLED: ${{ vars.STATISTICS_WRITE_BACK_ENABLED }}
+          SITE_URL: ${{ vars.SITE_URL || 'https://statistics.reltroner.com' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          node scripts/run-write-back.ts \
+            --mode verify-only \
+            --out-dir diagnostics/write-back \
+            --github-output "$GITHUB_OUTPUT" \
+            --step-summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload sanitized write-back verification receipt (non-deployable)
+        uses: actions/upload-artifact@v4
+        with:
+          name: write-back-verify-receipt-${{ github.run_id }}
+          path: diagnostics/write-back/
+          retention-days: 14
+          if-no-files-found: error
+
+  submit_draft_pr:
+    name: Phase E.2 — privileged draft PR submission (Reltroner/reltroner-studio only)
+    needs: [verify]
+    if: >-
+      github.ref == 'refs/heads/main'
+      && vars.STATISTICS_WRITE_BACK_ENABLED == 'true'
+      && needs.verify.outputs.should_submit == 'true'
+      && needs.verify.outputs.plan_digest != ''
+      && inputs.dry_run_only != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: statistics-write-back
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - name: Reject stale execution if Statistics main advanced
+        shell: bash
+        run: |
+          git fetch --depth=1 origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)" || {
+            echo "STALE_WRITE_BACK_BLOCKED: Statistics main advanced"
+            exit 1
+          }
+      # Future owner-authorized activation should mint a short-lived repository-scoped GitHub App
+      # installation token scoped strictly to Reltroner/reltroner-studio (contents:write,
+      # pull_requests:write only — zero admin/workflow/secrets/bypass) into STUDIO_WRITE_BACK_TOKEN
+      # inside the protected `statistics-write-back` environment. Never reuse CLOUDFLARE_API_TOKEN.
+      - name: Execute controlled single-field draft PR submission (least-privilege token only)
+        env:
+          STATISTICS_WRITE_BACK_ENABLED: ${{ vars.STATISTICS_WRITE_BACK_ENABLED }}
+          SITE_URL: ${{ vars.SITE_URL || 'https://statistics.reltroner.com' }}
+          WRITE_BACK_ENVIRONMENT_NAME: statistics-write-back
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STUDIO_WRITE_BACK_TOKEN: ${{ secrets.STUDIO_WRITE_BACK_TOKEN }}
+        shell: bash
+        run: |
+          node scripts/run-write-back.ts \
+            --mode execute \
+            --expected-plan-digest "${{ needs.verify.outputs.plan_digest }}" \
+            --out-dir diagnostics/write-back \
+            --step-summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload sanitized write-back execution receipt (non-deployable)
+        uses: actions/upload-artifact@v4
+        with:
+          name: write-back-execution-receipt-${{ github.run_id }}
+          path: diagnostics/write-back/
+          retention-days: 30
+          if-no-files-found: error
