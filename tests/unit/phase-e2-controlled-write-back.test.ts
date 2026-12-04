@@ -249,7 +249,7 @@ function makeVerifiedGovernanceEvidence(
     approved_app_slug: MOCK_APP_SLUG,
     approved_installation_id: MOCK_INSTALLATION_ID,
     expected_bot_actor_login: MOCK_BOT_ACTOR,
-    max_open_bot_prs_global: null,
+    max_open_bot_prs_global: 1,
     ...overrides,
   };
 }
@@ -291,6 +291,9 @@ function createMockGitHubAdapter(
   opts: {
     initialPrs?: ExistingPullRequestSummary[];
     initialOwnerBranches?: Record<string, string>;
+    discoveryComplete?: boolean;
+    discoveryIncompleteReason?: string | null;
+    discoveryPagesFetched?: number;
     hooks?: MockGitHubState['hooks'];
   } = {},
 ): { adapter: WriteBackGitHubAdapter; state: MockGitHubState } {
@@ -323,7 +326,12 @@ function createMockGitHubAdapter(
     },
     async listOpenPullRequests(_repo) {
       state.hooks?.onListPrs?.();
-      return state.prs.filter((p) => p.state === 'open').map((p) => ({ ...p }));
+      return {
+        pull_requests: state.prs.filter((p) => p.state === 'open').map((p) => ({ ...p })),
+        complete: opts.discoveryComplete ?? true,
+        pages_fetched: opts.discoveryPagesFetched ?? 1,
+        incomplete_reason: opts.discoveryIncompleteReason ?? null,
+      };
     },
     async createBranch(repo, branchName, baseSha) {
       state.writeCalls.push(`createBranch:${repo}:${branchName}`);
@@ -1313,35 +1321,70 @@ test('E2-G7: authentic bot-actor ownership validation rejects spoofed fork/human
   assert.equal(state.writeCalls.length, 0);
 });
 
-test('E2-G8: optional pilot global open bot-owned PR cap blocks additional PRs when explicitly configured', async () => {
+test('E2-G8: mandatory owner-ratified WB-G09 global cap (max_open_bot_prs_global=1) blocks new PRs regardless of issue, rule, draft status, or staleness', async () => {
   const world = await buildE2FixtureWorld();
   const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
-  const existingOtherBotPr: ExistingPullRequestSummary = {
-    number: 95,
-    url: 'https://github.com/Reltroner/reltroner-studio/pull/95',
-    state: 'open',
-    draft: true,
-    title: '[Draft] Unrelated generated field sync',
-    body: 'Other open bot PR.',
-    head_ref: 'bot/statistics-generated-fix/iss-other000000-0123456789ab',
-    head_sha: SHA_P1,
-    base_ref: 'main',
-    author_login: MOCK_BOT_ACTOR,
-    author_type: 'Bot',
-    head_repo_full_name: 'Reltroner/reltroner-studio',
-  };
-  const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes }, {
-    initialPrs: [existingOtherBotPr],
-  });
-  const { input } = await makeVerifiedExecuteInput(world, {
-    governance_evidence: makeVerifiedGovernanceEvidence({ max_open_bot_prs_global: 1 }),
-    write_adapter: adapter,
-  });
-  const { receipt } = await executeControlledWriteBack(input);
-  WriteBackExecutionReceiptSchema.parse(receipt);
-  assert.equal(receipt.disposition, 'POLICY_REJECTED');
-  assert.match(receipt.reason, /max_open_bot_prs_global=1/);
-  assert.equal(state.writeCalls.length, 0);
+
+  const blockingVariants: Array<{ label: string; pr: ExistingPullRequestSummary }> = [
+    {
+      label: 'open draft bot PR for another country/issue',
+      pr: {
+        number: 95,
+        url: 'https://github.com/Reltroner/reltroner-studio/pull/95',
+        state: 'open',
+        draft: true,
+        title: '[Draft] Habitat residents sync for Beluftner',
+        body: 'Other country & patch rule.',
+        head_ref: 'bot/statistics-generated-fix/iss-other000000-0123456789ab',
+        head_sha: SHA_P1,
+        base_ref: 'main',
+        author_login: MOCK_BOT_ACTOR,
+        author_type: 'Bot',
+        head_repo_full_name: 'Reltroner/reltroner-studio',
+      },
+    },
+    {
+      label: 'open ready-for-review (non-draft) stale bot PR',
+      pr: {
+        number: 96,
+        url: 'https://github.com/Reltroner/reltroner-studio/pull/96',
+        state: 'open',
+        draft: false,
+        title: 'Ready-for-review stale generated sync',
+        body: 'Stale base commit.',
+        head_ref: 'bot/statistics-generated-fix/iss-stale000000-fedcba987654',
+        head_sha: '5'.repeat(40),
+        base_ref: 'main',
+        author_login: MOCK_BOT_ACTOR,
+        author_type: 'Bot',
+        head_repo_full_name: 'Reltroner/reltroner-studio',
+      },
+    },
+  ];
+
+  for (const v of blockingVariants) {
+    const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes }, {
+      initialPrs: [{ ...v.pr }],
+    });
+    // Mandatory even when governance_evidence leaves max_open_bot_prs_global unset (null)!
+    const { input } = await makeVerifiedExecuteInput(world, {
+      governance_evidence: makeVerifiedGovernanceEvidence({ max_open_bot_prs_global: null }),
+      write_adapter: adapter,
+    });
+    const { receipt } = await executeControlledWriteBack(input);
+    WriteBackExecutionReceiptSchema.parse(receipt);
+    assert.equal(receipt.disposition, 'GLOBAL_OPEN_PR_LIMIT_REACHED', v.label);
+    assert.equal(receipt.limits.max_open_bot_prs_global, 1, v.label);
+    assert.equal(receipt.limits.observed_open_bot_prs_global, 1, v.label);
+    assert.equal(receipt.limits.open_bot_pr_discovery_complete, true, v.label);
+    assert.deepEqual(receipt.limits.open_bot_pr_numbers, [v.pr.number], v.label);
+    assert.equal(receipt.limits.prs_created_this_run, 0, v.label);
+    assert.equal(receipt.remote_action.attempted, false, v.label);
+    assert.equal(receipt.remote_action.existing_pr_number, v.pr.number, v.label);
+    assert.equal(state.writeCalls.length, 0, `${v.label}: zero source writes`);
+    assert.deepEqual(state.prs, [v.pr], `${v.label}: existing PR must never be closed, merged, rebased, or modified`);
+    assert.match(renderWriteBackReceiptMarkdown(receipt), /global_open_bot_prs=`1\/1`/);
+  }
 });
 
 test('E2-G9: disabled-by-default bounded scheduled trigger readiness performs zero writes and workflow binds plan_digest', async () => {
@@ -1382,4 +1425,200 @@ test('E2-G10: passing a raw write_adapter without a GitHub App token provider is
   WriteBackExecutionReceiptSchema.parse(receipt);
   assert.equal(receipt.disposition, 'POLICY_REJECTED');
   assert.equal(state.writeCalls.length, 0);
+});
+
+test('E2-G11: real REST adapter performs complete paginated open PR discovery and fails closed when pagination ceiling is exceeded (WB-G09)', async () => {
+  const synToken = ['synthetic', 'wb', 'tok', 'paginated'].join('_');
+  const requestedUrls: string[] = [];
+
+  // Case A: 2-page discovery where authentic bot PR is on page 2 -> complete=true, discovers both pages
+  const adapter2Pages = createGitHubRestWriteBackAdapter({
+    token: synToken,
+    fetchImpl: async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.endsWith('&page=1')) {
+        return new Response(JSON.stringify([
+          {
+            number: 10,
+            html_url: 'https://github.com/Reltroner/reltroner-studio/pull/10',
+            state: 'open',
+            draft: false,
+            title: 'Creator PR',
+            body: '',
+            user: { login: 'Reltroner', type: 'User' },
+            head: { ref: 'feat/creator-lore', sha: SHA_P1, repo: { full_name: 'Reltroner/reltroner-studio' } },
+            base: { ref: 'main' },
+          },
+        ]), {
+          status: 200,
+          headers: { link: '<https://api.github.com/repos/Reltroner/reltroner-studio/pulls?state=open&per_page=100&page=2>; rel="next"' },
+        });
+      }
+      return new Response(JSON.stringify([
+        {
+          number: 202,
+          html_url: 'https://github.com/Reltroner/reltroner-studio/pull/202',
+          state: 'open',
+          draft: true,
+          title: '[Draft] Bot PR on page 2',
+          body: '',
+          user: { login: MOCK_BOT_ACTOR, type: 'Bot' },
+          head: { ref: 'bot/statistics-generated-fix/iss-page2000000-abcdef012345', sha: SHA_P1, repo: { full_name: 'Reltroner/reltroner-studio' } },
+          base: { ref: 'main' },
+        },
+      ]), { status: 200 });
+    },
+  });
+
+  const world = await buildE2FixtureWorld();
+  const { input } = await makeVerifiedExecuteInput(world, { write_adapter: adapter2Pages });
+  const res = await executeControlledWriteBack(input);
+  WriteBackExecutionReceiptSchema.parse(res.receipt);
+  assert.equal(requestedUrls.length, 2, 'Must traverse all paginated pages');
+  assert.equal(res.receipt.disposition, 'GLOBAL_OPEN_PR_LIMIT_REACHED');
+  assert.equal(res.receipt.limits.observed_open_bot_prs_global, 1);
+  assert.equal(res.receipt.limits.open_bot_pr_discovery_complete, true);
+  assert.deepEqual(res.receipt.limits.open_bot_pr_numbers, [202]);
+
+  // Case B: Pagination ceiling reached while rel="next" remains -> complete=false -> fail closed VERIFICATION_FAILED
+  const adapterCapped = createGitHubRestWriteBackAdapter({
+    token: synToken,
+    maxDiscoveryPages: 1,
+    fetchImpl: async () => new Response(JSON.stringify([]), {
+      status: 200,
+      headers: { link: '<https://api.github.com/repos/Reltroner/reltroner-studio/pulls?state=open&per_page=100&page=2>; rel="next"' },
+    }),
+  });
+  const { input: cappedInput } = await makeVerifiedExecuteInput(world, { write_adapter: adapterCapped });
+  const resCapped = await executeControlledWriteBack(cappedInput);
+  WriteBackExecutionReceiptSchema.parse(resCapped.receipt);
+  assert.equal(resCapped.receipt.disposition, 'VERIFICATION_FAILED');
+  assert.equal(resCapped.receipt.limits.open_bot_pr_discovery_complete, false);
+  assert.equal(resCapped.receipt.limits.observed_open_bot_prs_global, null);
+});
+
+test('E2-G12: incomplete PR discovery or unverifiable PR ownership metadata fails closed with zero source writes (WB-G09)', async () => {
+  const world = await buildE2FixtureWorld();
+  const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
+
+  // Incomplete pagination
+  const incMock = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes }, {
+    discoveryComplete: false,
+    discoveryIncompleteReason: 'simulated page truncation',
+  });
+  const { input: incInput } = await makeVerifiedExecuteInput(world, { write_adapter: incMock.adapter });
+  const rInc = await executeControlledWriteBack(incInput);
+  WriteBackExecutionReceiptSchema.parse(rInc.receipt);
+  assert.equal(rInc.receipt.disposition, 'VERIFICATION_FAILED');
+  assert.equal(rInc.receipt.limits.open_bot_pr_discovery_complete, false);
+  assert.equal(incMock.state.writeCalls.length, 0);
+
+  // Unverifiable author ownership (`author_type: 'Unknown'` / empty login)
+  const unknownAuthorPr: ExistingPullRequestSummary = {
+    number: 55,
+    url: 'https://github.com/Reltroner/reltroner-studio/pull/55',
+    state: 'open',
+    draft: true,
+    title: 'Unknown author PR',
+    body: '',
+    head_ref: 'bot/statistics-generated-fix/iss-mystery0000-0123456789ab',
+    head_sha: SHA_P1,
+    base_ref: 'main',
+    author_login: '',
+    author_type: 'Unknown',
+    head_repo_full_name: 'Reltroner/reltroner-studio',
+  };
+  const unkMock = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes }, {
+    initialPrs: [unknownAuthorPr],
+  });
+  const { input: unkInput } = await makeVerifiedExecuteInput(world, { write_adapter: unkMock.adapter });
+  const rUnk = await executeControlledWriteBack(unkInput);
+  WriteBackExecutionReceiptSchema.parse(rUnk.receipt);
+  assert.equal(rUnk.receipt.disposition, 'VERIFICATION_FAILED');
+  assert.equal(rUnk.receipt.limits.open_bot_pr_discovery_complete, false);
+  assert.equal(unkMock.state.writeCalls.length, 0);
+});
+
+test('E2-G13: serialized pre-commit and pre-PR revalidation catches concurrent bot PRs appearing mid-run and prohibits second PR creation (WB-G09)', async () => {
+  const world = await buildE2FixtureWorld();
+  const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
+
+  const concurrentOtherBotPr: ExistingPullRequestSummary = {
+    number: 301,
+    url: 'https://github.com/Reltroner/reltroner-studio/pull/301',
+    state: 'open',
+    draft: true,
+    title: '[Draft] Concurrent bot PR for another country',
+    body: '',
+    head_ref: 'bot/statistics-generated-fix/iss-concurrent0-abcdef012345',
+    head_sha: SHA_P1,
+    base_ref: 'main',
+    author_login: MOCK_BOT_ACTOR,
+    author_type: 'Bot',
+    head_repo_full_name: 'Reltroner/reltroner-studio',
+  };
+
+  // Case A: Concurrent authentic bot PR appears immediately AFTER branch creation (before commit!)
+  const preCommitRace = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes }, {
+    hooks: {
+      onAfterCreateBranch: () => {
+        preCommitRace.state.prs.push({ ...concurrentOtherBotPr });
+      },
+    },
+  });
+  const { input: raceA } = await makeVerifiedExecuteInput(world, { write_adapter: preCommitRace.adapter });
+  const resA = await executeControlledWriteBack(raceA);
+  WriteBackExecutionReceiptSchema.parse(resA.receipt);
+  assert.equal(resA.receipt.disposition, 'GLOBAL_OPEN_PR_LIMIT_REACHED');
+  assert.equal(resA.receipt.remote_action.commit_sha, null, 'Must halt before committing file');
+  assert.equal(resA.receipt.remote_action.pr_number, null, 'Must halt before creating second PR');
+  assert.equal(resA.receipt.limits.observed_open_bot_prs_global, 1);
+  assert.equal(preCommitRace.state.prs.length, 1);
+
+  // Case B: Concurrent authentic bot PR appears immediately AFTER commit (before draft PR creation!)
+  const prePrRace = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes }, {
+    hooks: {
+      onCommitFile: () => {
+        prePrRace.state.prs.push({ ...concurrentOtherBotPr, number: 302 });
+      },
+    },
+  });
+  const { input: raceB } = await makeVerifiedExecuteInput(world, { write_adapter: prePrRace.adapter });
+  const resB = await executeControlledWriteBack(raceB);
+  WriteBackExecutionReceiptSchema.parse(resB.receipt);
+  assert.equal(resB.receipt.disposition, 'GLOBAL_OPEN_PR_LIMIT_REACHED');
+  assert.ok(resB.receipt.remote_action.commit_sha);
+  assert.equal(resB.receipt.remote_action.pr_number, null, 'Must halt before creating second PR');
+  assert.equal(resB.receipt.limits.observed_open_bot_prs_global, 1);
+  assert.deepEqual(resB.receipt.limits.open_bot_pr_numbers, [302]);
+  assert.equal(prePrRace.state.prs.length, 1);
+});
+
+test('E2-G14: attempting to override ratified WB-G09 max_open_bot_prs_global above 1 is rejected fail-closed and adapter prohibits PR close/overwrite', async () => {
+  const world = await buildE2FixtureWorld();
+  const alphaBytes = await world.prod.readBlob(world.prod.entries.get('content/factions/alpha.md')!.sha);
+  const { adapter, state } = createMockGitHubAdapter(SHA_P1, { 'content/factions/alpha.md': alphaBytes });
+
+  const { input, tokenTracker } = await makeVerifiedExecuteInput(world, {
+    governance_evidence: makeVerifiedGovernanceEvidence({ max_open_bot_prs_global: 2 }),
+    write_adapter: adapter,
+  });
+  const { receipt } = await executeControlledWriteBack(input);
+  WriteBackExecutionReceiptSchema.parse(receipt);
+  assert.equal(receipt.disposition, 'POLICY_REJECTED');
+  assert.equal(tokenTracker.calls, 0);
+  assert.equal(state.writeCalls.length, 0);
+  assert.ok(receipt.governance_preflight?.blocking_check_ids.includes('current_activation_and_execution_limits'));
+
+  // Structural guarantee: REST adapter exposes ZERO close, update, merge, rebase, or delete-branch methods
+  const synToken = ['synthetic', 'wb', 'tok', 'nocapfree'].join('_');
+  const restAdapter = createGitHubRestWriteBackAdapter({
+    token: synToken,
+    fetchImpl: async () => new Response('{}', { status: 200 }),
+  });
+  assert.equal('closePullRequest' in restAdapter, false);
+  assert.equal('updatePullRequest' in restAdapter, false);
+  assert.equal('mergePullRequest' in restAdapter, false);
+  assert.equal('deleteBranch' in restAdapter, false);
 });

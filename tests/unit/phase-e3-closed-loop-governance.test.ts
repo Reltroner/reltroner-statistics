@@ -119,6 +119,10 @@ function makeReceipt(overrides: Partial<WriteBackExecutionReceipt> = {}): WriteB
     limits: overrides.limits ?? {
       max_prs_per_run: 1 as const,
       prs_created_this_run: isCreated ? 1 : 0,
+      max_open_bot_prs_global: 1 as const,
+      observed_open_bot_prs_global: isCreated ? 0 : null,
+      open_bot_pr_discovery_complete: isCreated ? true : null,
+      open_bot_pr_numbers: [],
     },
     reason: overrides.reason ?? 'Fixture receipt',
     limitations: overrides.limitations ?? ['Fixture limitation'],
@@ -312,20 +316,33 @@ test('E3-1: empty receipts and disabled/no-eligible receipts reconcile cleanly a
   WriteBackExecutionReceiptSchema.parse(disabledReceipt);
   const noEligibleReceipt = makeReceipt({ run_id: 'gh-wb-empty', disposition: 'NO_ELIGIBLE_PROPOSALS' });
   WriteBackExecutionReceiptSchema.parse(noEligibleReceipt);
+  const globalCapReceipt = makeReceipt({
+    run_id: 'gh-wb-cap',
+    disposition: 'GLOBAL_OPEN_PR_LIMIT_REACHED',
+    limits: {
+      max_prs_per_run: 1,
+      prs_created_this_run: 0,
+      max_open_bot_prs_global: 1,
+      observed_open_bot_prs_global: 1,
+      open_bot_pr_discovery_complete: true,
+      open_bot_pr_numbers: [95],
+    },
+  });
+  WriteBackExecutionReceiptSchema.parse(globalCapReceipt);
   const res = reconcileClosedLoopVerification({
     generated_at: GENERATED_AT,
     statistics_commit: SHA_STATS,
     production_commit_sha: SHA_STUDIO_1,
     remodeling_commit_sha: SHA_REMOD_1,
-    write_back_receipts: [disabledReceipt, noEligibleReceipt],
+    write_back_receipts: [disabledReceipt, noEligibleReceipt, globalCapReceipt],
     current_lifecycle: null,
     current_patch_proposals: makePatchArtifact(false),
   });
   ClosedLoopVerificationArtifactSchema.parse(res);
   assert.equal(res.overall_status, 'NO_WRITE_BACK_ACTIONS_TO_RECONCILE');
-  assert.equal(res.summary.receipts_inspected, 2);
+  assert.equal(res.summary.receipts_inspected, 3);
   assert.equal(res.summary.actionable_records, 0);
-  assert.equal(res.summary.no_write_back_actions, 2);
+  assert.equal(res.summary.no_write_back_actions, 3);
 });
 
 // ------------------------------------------------------------------ E3-2: Pending creator review
@@ -472,7 +489,14 @@ test('E3-7: partial write-back failure or spoofed non-bot PR reconciles as PARTI
       existing_pr_status: null,
       reconciliation_performed: true,
     },
-    limits: { max_prs_per_run: 1, prs_created_this_run: 0 },
+    limits: {
+      max_prs_per_run: 1,
+      prs_created_this_run: 0,
+      max_open_bot_prs_global: 1,
+      observed_open_bot_prs_global: 0,
+      open_bot_pr_discovery_complete: true,
+      open_bot_pr_numbers: [],
+    },
   });
   const resPartial = reconcileClosedLoopVerification({
     generated_at: GENERATED_AT,

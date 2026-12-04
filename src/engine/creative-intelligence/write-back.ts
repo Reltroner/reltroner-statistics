@@ -37,6 +37,7 @@ import {
   WriteBackGitHubApiError,
   validateGitHubAppTokenGrant,
   type ExistingPullRequestSummary,
+  type OpenPullRequestDiscoveryResult,
   type WriteBackActivationStatus,
   type WriteBackDisposition,
   type WriteBackExecutionPlan,
@@ -263,6 +264,93 @@ export function isAuthenticBotOwnedPr(
   return true;
 }
 
+/**
+ * Owner-ratified WB-G09 global open bot correction PR ownership predicate.
+ * Counts ALL authentic open Statistics-owned correction PRs inside Reltroner/reltroner-studio
+ * regardless of issue, country, patch rule, draft status, base branch, or staleness.
+ */
+export function isAuthenticStatisticsBotCorrectionPr(
+  pr: ExistingPullRequestSummary,
+  expectedBotActorLogin: string | null,
+): boolean {
+  if (pr.state !== 'open') return false;
+  if (!pr.head_ref.startsWith(WRITE_BACK_GOVERNANCE_POLICY.bot_branch_prefix)) return false;
+  if (pr.author_type !== 'Bot') return false;
+  if (pr.head_repo_full_name !== WRITE_BACK_GOVERNANCE_POLICY.authorized_repository) return false;
+  if (!pr.author_login || !pr.author_login.endsWith('[bot]')) return false;
+  if (!expectedBotActorLogin || pr.author_login !== expectedBotActorLogin) return false;
+  return true;
+}
+
+export type VerifiedOpenPrDiscoveryResult =
+  | {
+    ok: true;
+    pull_requests: ExistingPullRequestSummary[];
+    bot_prs: ExistingPullRequestSummary[];
+    observed_count: number;
+    bot_pr_numbers: number[];
+    pages_fetched: number;
+  }
+  | {
+    ok: false;
+    reason: string;
+    pages_fetched: number;
+  };
+
+/**
+ * Fail-closed paginated PR discovery & authentic bot ownership verifier (WB-G09).
+ * Rejects incomplete pagination, missing expected bot identity, or unverifiable PR ownership metadata.
+ */
+export function verifyOpenPrDiscoveryAndCountBotPrs(
+  discovery: OpenPullRequestDiscoveryResult,
+  expectedBotActorLogin: string | null,
+): VerifiedOpenPrDiscoveryResult {
+  if (!discovery || !discovery.complete || !Array.isArray(discovery.pull_requests)) {
+    return {
+      ok: false,
+      reason: `Open PR discovery on ${WRITE_BACK_GOVERNANCE_POLICY.authorized_repository} was incomplete (${discovery?.incomplete_reason ?? 'unverified pagination'}); failing closed under WB-G09.`,
+      pages_fetched: discovery?.pages_fetched ?? 0,
+    };
+  }
+  if (!expectedBotActorLogin || !expectedBotActorLogin.endsWith('[bot]')) {
+    return {
+      ok: false,
+      reason: 'Expected GitHub App bot actor login is unavailable; cannot verify authentic bot PR ownership (WB-G09 fail-closed).',
+      pages_fetched: discovery.pages_fetched,
+    };
+  }
+  const openPrs = discovery.pull_requests.filter((p) => p.state === 'open');
+  for (const pr of openPrs) {
+    if (!pr.author_login || !pr.author_login.trim() || !pr.author_type || pr.author_type === 'Unknown') {
+      return {
+        ok: false,
+        reason: `Ownership verification incomplete for open PR #${pr.number} (${pr.head_ref}): author_login or author_type is missing/Unknown; failing closed under WB-G09.`,
+        pages_fetched: discovery.pages_fetched,
+      };
+    }
+    if (
+      (pr.author_type === 'Bot' || pr.head_ref.startsWith(WRITE_BACK_GOVERNANCE_POLICY.bot_branch_prefix))
+      && (!pr.head_repo_full_name || !pr.head_repo_full_name.trim())
+    ) {
+      return {
+        ok: false,
+        reason: `Ownership verification incomplete for open PR #${pr.number} (${pr.head_ref}): head_repo_full_name is missing; failing closed under WB-G09.`,
+        pages_fetched: discovery.pages_fetched,
+      };
+    }
+  }
+  const botPrs = openPrs.filter((pr) => isAuthenticStatisticsBotCorrectionPr(pr, expectedBotActorLogin));
+  const botPrNumbers = botPrs.map((p) => p.number).sort((a, b) => a - b);
+  return {
+    ok: true,
+    pull_requests: openPrs,
+    bot_prs: botPrs,
+    observed_count: botPrs.length,
+    bot_pr_numbers: botPrNumbers,
+    pages_fetched: discovery.pages_fetched,
+  };
+}
+
 const ALLOWED_WRITE_BACK_EVENTS = new Set(['workflow_dispatch', 'schedule', 'push']);
 
 /**
@@ -459,23 +547,26 @@ export function evaluateWriteBackGovernancePreflight(params: {
     add('exact_approved_execution_plan_digest', 'UNVERIFIABLE_REQUIRES_OWNER_ACCEPTANCE', 'Missing expected_plan_digest binding from credential-free verification phase (WB-G05).');
   }
 
-  // 15. Current activation and execution limits
-  const globalCapValid = env?.max_open_bot_prs_global === undefined
+  // 15. Current activation and execution limits (WB-G07 + owner-ratified WB-G09)
+  const globalCapOverrideValid = env?.max_open_bot_prs_global === undefined
     || env?.max_open_bot_prs_global === null
-    || (Number.isInteger(env.max_open_bot_prs_global) && env.max_open_bot_prs_global >= 1);
+    || env.max_open_bot_prs_global === WRITE_BACK_GOVERNANCE_POLICY.max_open_bot_prs_global;
   const limitsOk = activation.enabled === true
     && activation.auto_publish_var_ignored === true
     && WRITE_BACK_GOVERNANCE_POLICY.max_prs_per_run === 1
+    && WRITE_BACK_GOVERNANCE_POLICY.max_open_bot_prs_global === 1
     && plan.draft === true
     && plan.auto_merge === false
     && plan.direct_main_write === false
-    && globalCapValid;
+    && globalCapOverrideValid;
   add(
     'current_activation_and_execution_limits',
     limitsOk ? 'PASS' : 'FAIL',
     limitsOk
-      ? 'Independent activation=true, max_prs_per_run=1, draft_only=true, auto_merge=false, direct_main_write=false.'
-      : 'Activation gate or execution limit invariants are violated.',
+      ? 'Independent activation=true, max_prs_per_run=1, ratified max_open_bot_prs_global=1 (WB-G09), draft_only=true, auto_merge=false, direct_main_write=false.'
+      : !globalCapOverrideValid
+        ? `Ratified WB-G09 policy mandates max_open_bot_prs_global=1; requested override (${env?.max_open_bot_prs_global}) is prohibited.`
+        : 'Activation gate or execution limit invariants are violated.',
   );
 
   const blocking_check_ids = checks.filter((c) => c.status !== 'PASS').map((c) => c.id);
@@ -725,6 +816,9 @@ function finalizeReceipt(params: {
   } | null;
   remote_action?: Partial<WriteBackRemoteActionRecord>;
   prs_created_this_run?: number;
+  observed_open_bot_prs_global?: number | null;
+  open_bot_pr_discovery_complete?: boolean | null;
+  open_bot_pr_numbers?: number[];
   reason: string;
   extra_limitations?: string[];
 }): WriteBackExecutionReceipt {
@@ -744,8 +838,8 @@ function finalizeReceipt(params: {
 
   const baseLimitations = [
     'Phase E.2 controlled write-back targets Reltroner/reltroner-studio generated country profile fields only; Reltroner/reltroner-studio-remodeling remains read-only.',
-    'Write-back never writes directly to main, never force-pushes, never auto-merges, and never ratifies canon; explicit creator review is always mandatory.',
-    'At most 1 draft pull request may be created per authorized execution.',
+    'Write-back never writes directly to main, never force-pushes, never auto-merges, never auto-closes/overwrites existing PRs, and never ratifies canon; explicit creator review is always mandatory.',
+    'At most 1 draft pull request may be created per authorized execution and at most 1 authentic Statistics-owned correction PR may remain open globally in Reltroner/reltroner-studio (WB-G07, WB-G09).',
     ...(params.extra_limitations ?? []),
   ];
 
@@ -771,6 +865,10 @@ function finalizeReceipt(params: {
     limits: {
       max_prs_per_run: 1 as const,
       prs_created_this_run: params.prs_created_this_run ?? 0,
+      max_open_bot_prs_global: 1 as const,
+      observed_open_bot_prs_global: params.observed_open_bot_prs_global ?? null,
+      open_bot_pr_discovery_complete: params.open_bot_pr_discovery_complete ?? null,
+      open_bot_pr_numbers: [...(params.open_bot_pr_numbers ?? [])],
     },
     reason: sanitizeDiagnosticText(params.reason, 1200),
     limitations: baseLimitations,
@@ -1503,10 +1601,10 @@ export async function executeControlledWriteBack(
   }
   const verifiedBotActorLogin = tokenGrant.bot_actor_login;
 
-  // Phase G: Bounded draft PR submission — Gate 9: Idempotency & authentic bot ownership validation (WB-G07)
-  let openPrs: ExistingPullRequestSummary[];
+  // Phase G: Bounded draft PR submission — Gate 9: Complete paginated PR discovery, authentic bot ownership & mandatory WB-G09 global cap
+  let initialDiscovery: OpenPullRequestDiscoveryResult;
   try {
-    openPrs = await adapter.listOpenPullRequests(executionPlan.target_repository);
+    initialDiscovery = await adapter.listOpenPullRequests(executionPlan.target_repository);
   } catch (err) {
     return {
       plan: executionPlan,
@@ -1518,12 +1616,35 @@ export async function executeControlledWriteBack(
         provenance,
         governance_preflight: governancePreflight,
         token_provider_invoked: true,
+        open_bot_pr_discovery_complete: false,
+        observed_open_bot_prs_global: null,
         plan: executionPlan,
         reason: `Failed to inspect existing open PRs on ${executionPlan.target_repository}: ${err instanceof Error ? err.message : String(err)}`,
       }),
     };
   }
 
+  const verifiedDiscovery = verifyOpenPrDiscoveryAndCountBotPrs(initialDiscovery, verifiedBotActorLogin);
+  if (!verifiedDiscovery.ok) {
+    return {
+      plan: executionPlan,
+      receipt: finalizeReceipt({
+        run_id: input.run_id,
+        executed_at: input.executed_at,
+        disposition: 'VERIFICATION_FAILED',
+        activation,
+        provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
+        open_bot_pr_discovery_complete: false,
+        observed_open_bot_prs_global: null,
+        plan: executionPlan,
+        reason: verifiedDiscovery.reason,
+      }),
+    };
+  }
+
+  const openPrs = verifiedDiscovery.pull_requests;
   const existingMatch = findMatchingBotPr(openPrs, executionPlan, verifiedBotActorLogin);
   if (existingMatch?.kind === 'NON_BOT_BRANCH_COLLISION') {
     return {
@@ -1536,6 +1657,9 @@ export async function executeControlledWriteBack(
         provenance,
         governance_preflight: governancePreflight,
         token_provider_invoked: true,
+        open_bot_pr_discovery_complete: true,
+        observed_open_bot_prs_global: verifiedDiscovery.observed_count,
+        open_bot_pr_numbers: verifiedDiscovery.bot_pr_numbers,
         plan: executionPlan,
         remote_action: {
           attempted: false,
@@ -1559,6 +1683,9 @@ export async function executeControlledWriteBack(
         provenance,
         governance_preflight: governancePreflight,
         token_provider_invoked: true,
+        open_bot_pr_discovery_complete: true,
+        observed_open_bot_prs_global: verifiedDiscovery.observed_count,
+        open_bot_pr_numbers: verifiedDiscovery.bot_pr_numbers,
         plan: executionPlan,
         remote_action: {
           attempted: false,
@@ -1574,31 +1701,32 @@ export async function executeControlledWriteBack(
     };
   }
 
-  // Optional owner-confirmed global open bot-owned PR pilot limit (WB-G07; ONLY active when explicitly configured!)
-  const maxOpenBotPrsGlobal = input.governance_evidence?.max_open_bot_prs_global ?? null;
-  if (typeof maxOpenBotPrsGlobal === 'number' && Number.isInteger(maxOpenBotPrsGlobal) && maxOpenBotPrsGlobal >= 1) {
-    const openBotPrs = openPrs.filter((pr) => isAuthenticBotOwnedPr(pr, verifiedBotActorLogin));
-    if (openBotPrs.length >= maxOpenBotPrsGlobal) {
-      return {
+  // Mandatory owner-ratified WB-G09 global open bot PR cap (max_open_bot_prs_global = 1):
+  // Counts ALL authentic open Statistics-owned correction PRs regardless of issue, country, rule, draft status, or staleness.
+  if (verifiedDiscovery.observed_count >= WRITE_BACK_GOVERNANCE_POLICY.max_open_bot_prs_global) {
+    const blockingPr = verifiedDiscovery.bot_prs[0]!;
+    return {
+      plan: executionPlan,
+      receipt: finalizeReceipt({
+        run_id: input.run_id,
+        executed_at: input.executed_at,
+        disposition: 'GLOBAL_OPEN_PR_LIMIT_REACHED',
+        activation,
+        provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
+        open_bot_pr_discovery_complete: true,
+        observed_open_bot_prs_global: verifiedDiscovery.observed_count,
+        open_bot_pr_numbers: verifiedDiscovery.bot_pr_numbers,
         plan: executionPlan,
-        receipt: finalizeReceipt({
-          run_id: input.run_id,
-          executed_at: input.executed_at,
-          disposition: 'POLICY_REJECTED',
-          activation,
-          provenance,
-          governance_preflight: governancePreflight,
-          token_provider_invoked: true,
-          plan: executionPlan,
-          remote_action: {
-            attempted: false,
-            existing_pr_number: openBotPrs[0]?.number ?? null,
-            existing_pr_url: openBotPrs[0]?.url ?? null,
-          },
-          reason: `Explicit pilot policy max_open_bot_prs_global=${maxOpenBotPrsGlobal} reached (${openBotPrs.length} authentic bot-owned PR(s) already open); deferring additional PR creation until creator reviews existing bot PR.`,
-        }),
-      };
-    }
+        remote_action: {
+          attempted: false,
+          existing_pr_number: blockingPr.number,
+          existing_pr_url: blockingPr.url,
+        },
+        reason: `Owner-ratified WB-G09 global cap max_open_bot_prs_global=${WRITE_BACK_GOVERNANCE_POLICY.max_open_bot_prs_global} reached (${verifiedDiscovery.observed_count} authentic open Statistics-owned PR(s): #${verifiedDiscovery.bot_pr_numbers.join(', #')}); prohibiting additional PR creation without closing or modifying existing PRs.`,
+      }),
+    };
   }
 
   // Gate 10: Immediate pre-write Studio main freshness check (§12)
@@ -1616,6 +1744,9 @@ export async function executeControlledWriteBack(
         provenance,
         governance_preflight: governancePreflight,
         token_provider_invoked: true,
+        open_bot_pr_discovery_complete: true,
+        observed_open_bot_prs_global: verifiedDiscovery.observed_count,
+        open_bot_pr_numbers: verifiedDiscovery.bot_pr_numbers,
         plan: executionPlan,
         reason: `Failed pre-write freshness check on ${executionPlan.target_repository}@main: ${err instanceof Error ? err.message : String(err)}`,
       }),
@@ -1633,6 +1764,9 @@ export async function executeControlledWriteBack(
         provenance,
         governance_preflight: governancePreflight,
         token_provider_invoked: true,
+        open_bot_pr_discovery_complete: true,
+        observed_open_bot_prs_global: verifiedDiscovery.observed_count,
+        open_bot_pr_numbers: verifiedDiscovery.bot_pr_numbers,
         plan: executionPlan,
         reason: `Studio main advanced before branch creation (expected ${executionPlan.expected_base_commit_sha.slice(0, 12)}, observed ${liveMainBefore?.sha.slice(0, 12) ?? 'missing'}); write aborted.`,
       }),
@@ -1650,7 +1784,11 @@ export async function executeControlledWriteBack(
     branchCreated = true;
   } catch (err) {
     // Reconcile remote state on 422 (already exists / concurrent run) or ambiguous network error!
-    const reconciledPrs = await adapter.listOpenPullRequests(executionPlan.target_repository).catch(() => []);
+    const reconciledDiscovery = await adapter.listOpenPullRequests(executionPlan.target_repository).catch(() => null);
+    const reconciledVerified = reconciledDiscovery
+      ? verifyOpenPrDiscoveryAndCountBotPrs(reconciledDiscovery, verifiedBotActorLogin)
+      : null;
+    const reconciledPrs = reconciledVerified?.ok ? reconciledVerified.pull_requests : [];
     const matched = findMatchingBotPr(reconciledPrs, executionPlan, verifiedBotActorLogin);
     if (matched?.kind === 'AUTHENTIC_BOT_PR') {
       return {
@@ -1663,6 +1801,9 @@ export async function executeControlledWriteBack(
           provenance,
           governance_preflight: governancePreflight,
           token_provider_invoked: true,
+          open_bot_pr_discovery_complete: reconciledVerified?.ok ?? false,
+          observed_open_bot_prs_global: reconciledVerified?.ok ? reconciledVerified.observed_count : null,
+          open_bot_pr_numbers: reconciledVerified?.ok ? reconciledVerified.bot_pr_numbers : [],
           plan: executionPlan,
           remote_action: {
             attempted: true,
@@ -1688,6 +1829,9 @@ export async function executeControlledWriteBack(
           provenance,
           governance_preflight: governancePreflight,
           token_provider_invoked: true,
+          open_bot_pr_discovery_complete: reconciledVerified?.ok ?? false,
+          observed_open_bot_prs_global: reconciledVerified?.ok ? reconciledVerified.observed_count : null,
+          open_bot_pr_numbers: reconciledVerified?.ok ? reconciledVerified.bot_pr_numbers : [],
           plan: executionPlan,
           remote_action: {
             attempted: true,
@@ -1711,6 +1855,9 @@ export async function executeControlledWriteBack(
         provenance,
         governance_preflight: governancePreflight,
         token_provider_invoked: true,
+        open_bot_pr_discovery_complete: reconciledVerified?.ok ?? false,
+        observed_open_bot_prs_global: reconciledVerified?.ok ? reconciledVerified.observed_count : null,
+        open_bot_pr_numbers: reconciledVerified?.ok ? reconciledVerified.bot_pr_numbers : [],
         plan: executionPlan,
         remote_action: {
           attempted: true,
@@ -1722,7 +1869,7 @@ export async function executeControlledWriteBack(
     };
   }
 
-  // Gate 12: Re-check Studio main AFTER branch creation (§12: if main advanced, STOP immediately and mark stale!)
+  // Gate 12: Re-check Studio main AFTER branch creation AND revalidate WB-G09 global cap inside serialized privileged boundary before commit!
   try {
     const liveMainAfterBranch = await adapter.getBranchHead(executionPlan.target_repository, 'main');
     if (!liveMainAfterBranch || liveMainAfterBranch.sha !== executionPlan.expected_base_commit_sha) {
@@ -1737,6 +1884,9 @@ export async function executeControlledWriteBack(
           provenance,
           governance_preflight: governancePreflight,
           token_provider_invoked: true,
+          open_bot_pr_discovery_complete: true,
+          observed_open_bot_prs_global: verifiedDiscovery.observed_count,
+          open_bot_pr_numbers: verifiedDiscovery.bot_pr_numbers,
           plan: executionPlan,
           remote_action: {
             attempted: true,
@@ -1744,6 +1894,61 @@ export async function executeControlledWriteBack(
             branch_created: branchCreated,
           },
           reason: `Studio main advanced after bot branch creation (expected ${executionPlan.expected_base_commit_sha.slice(0, 12)}, observed ${liveMainAfterBranch?.sha.slice(0, 12) ?? 'missing'}); halted commit and PR creation cleanly.`,
+        }),
+      };
+    }
+
+    const preCommitDiscovery = await adapter.listOpenPullRequests(executionPlan.target_repository);
+    const preCommitVerified = verifyOpenPrDiscoveryAndCountBotPrs(preCommitDiscovery, verifiedBotActorLogin);
+    if (!preCommitVerified.ok) {
+      return {
+        plan: executionPlan,
+        receipt: finalizeReceipt({
+          run_id: input.run_id,
+          executed_at: input.executed_at,
+          disposition: 'PARTIAL_OPERATION_REQUIRES_REVIEW',
+          activation,
+          provenance,
+          governance_preflight: governancePreflight,
+          token_provider_invoked: true,
+          open_bot_pr_discovery_complete: false,
+          observed_open_bot_prs_global: null,
+          plan: executionPlan,
+          remote_action: {
+            attempted: true,
+            branch_name: executionPlan.bot_branch_name,
+            branch_created: branchCreated,
+            reconciliation_performed: true,
+          },
+          reason: `Pre-commit WB-G09 global-cap revalidation failed closed: ${preCommitVerified.reason}`,
+        }),
+      };
+    }
+    if (preCommitVerified.observed_count >= WRITE_BACK_GOVERNANCE_POLICY.max_open_bot_prs_global) {
+      const blockingPr = preCommitVerified.bot_prs[0]!;
+      return {
+        plan: executionPlan,
+        receipt: finalizeReceipt({
+          run_id: input.run_id,
+          executed_at: input.executed_at,
+          disposition: 'GLOBAL_OPEN_PR_LIMIT_REACHED',
+          activation,
+          provenance,
+          governance_preflight: governancePreflight,
+          token_provider_invoked: true,
+          open_bot_pr_discovery_complete: true,
+          observed_open_bot_prs_global: preCommitVerified.observed_count,
+          open_bot_pr_numbers: preCommitVerified.bot_pr_numbers,
+          plan: executionPlan,
+          remote_action: {
+            attempted: true,
+            branch_name: executionPlan.bot_branch_name,
+            branch_created: branchCreated,
+            existing_pr_number: blockingPr.number,
+            existing_pr_url: blockingPr.url,
+            reconciliation_performed: true,
+          },
+          reason: `Serialized pre-commit WB-G09 revalidation detected open authentic bot PR #${blockingPr.number} (${preCommitVerified.observed_count}/${WRITE_BACK_GOVERNANCE_POLICY.max_open_bot_prs_global}); halted commit and PR creation without modifying existing PRs.`,
         }),
       };
     }
@@ -1758,13 +1963,15 @@ export async function executeControlledWriteBack(
         provenance,
         governance_preflight: governancePreflight,
         token_provider_invoked: true,
+        open_bot_pr_discovery_complete: false,
+        observed_open_bot_prs_global: null,
         plan: executionPlan,
         remote_action: {
           attempted: true,
           branch_name: executionPlan.bot_branch_name,
           branch_created: branchCreated,
         },
-        reason: `Could not verify Studio main freshness after branch creation: ${err instanceof Error ? err.message : String(err)}`,
+        reason: `Could not verify Studio main freshness or WB-G09 global cap after branch creation: ${err instanceof Error ? err.message : String(err)}`,
       }),
     };
   }
@@ -1791,6 +1998,9 @@ export async function executeControlledWriteBack(
           provenance,
           governance_preflight: governancePreflight,
           token_provider_invoked: true,
+          open_bot_pr_discovery_complete: true,
+          observed_open_bot_prs_global: verifiedDiscovery.observed_count,
+          open_bot_pr_numbers: verifiedDiscovery.bot_pr_numbers,
           plan: executionPlan,
           remote_action: {
             attempted: true,
@@ -1827,6 +2037,9 @@ export async function executeControlledWriteBack(
         provenance,
         governance_preflight: governancePreflight,
         token_provider_invoked: true,
+        open_bot_pr_discovery_complete: true,
+        observed_open_bot_prs_global: verifiedDiscovery.observed_count,
+        open_bot_pr_numbers: verifiedDiscovery.bot_pr_numbers,
         plan: executionPlan,
         remote_action: {
           attempted: true,
@@ -1838,6 +2051,92 @@ export async function executeControlledWriteBack(
           reconciliation_performed: true,
         },
         reason: `File commit on ${executionPlan.bot_branch_name} did not return clean confirmation (reconciled remote blob=${remoteBlob?.blob_sha.slice(0, 12) ?? 'unknown'}): ${err instanceof Error ? err.message : String(err)}; no blind retry performed.`,
+      }),
+    };
+  }
+
+  // Gate 13b: Final serialized WB-G09 global-cap revalidation immediately before draft PR creation!
+  let prePrVerifiedCount = verifiedDiscovery.observed_count;
+  try {
+    const prePrDiscovery = await adapter.listOpenPullRequests(executionPlan.target_repository);
+    const prePrVerified = verifyOpenPrDiscoveryAndCountBotPrs(prePrDiscovery, verifiedBotActorLogin);
+    if (!prePrVerified.ok) {
+      return {
+        plan: executionPlan,
+        receipt: finalizeReceipt({
+          run_id: input.run_id,
+          executed_at: input.executed_at,
+          disposition: 'PARTIAL_OPERATION_REQUIRES_REVIEW',
+          activation,
+          provenance,
+          governance_preflight: governancePreflight,
+          token_provider_invoked: true,
+          open_bot_pr_discovery_complete: false,
+          observed_open_bot_prs_global: null,
+          plan: executionPlan,
+          remote_action: {
+            attempted: true,
+            branch_name: executionPlan.bot_branch_name,
+            branch_created: true,
+            commit_sha: commitSha,
+            reconciliation_performed: true,
+          },
+          reason: `Pre-PR WB-G09 global-cap revalidation failed closed: ${prePrVerified.reason}`,
+        }),
+      };
+    }
+    prePrVerifiedCount = prePrVerified.observed_count;
+    if (prePrVerified.observed_count >= WRITE_BACK_GOVERNANCE_POLICY.max_open_bot_prs_global) {
+      const blockingPr = prePrVerified.bot_prs[0]!;
+      return {
+        plan: executionPlan,
+        receipt: finalizeReceipt({
+          run_id: input.run_id,
+          executed_at: input.executed_at,
+          disposition: 'GLOBAL_OPEN_PR_LIMIT_REACHED',
+          activation,
+          provenance,
+          governance_preflight: governancePreflight,
+          token_provider_invoked: true,
+          open_bot_pr_discovery_complete: true,
+          observed_open_bot_prs_global: prePrVerified.observed_count,
+          open_bot_pr_numbers: prePrVerified.bot_pr_numbers,
+          plan: executionPlan,
+          remote_action: {
+            attempted: true,
+            branch_name: executionPlan.bot_branch_name,
+            branch_created: true,
+            commit_sha: commitSha,
+            existing_pr_number: blockingPr.number,
+            existing_pr_url: blockingPr.url,
+            reconciliation_performed: true,
+          },
+          reason: `Serialized pre-PR WB-G09 revalidation detected open authentic bot PR #${blockingPr.number} (${prePrVerified.observed_count}/${WRITE_BACK_GOVERNANCE_POLICY.max_open_bot_prs_global}); halted draft PR creation without closing or modifying existing PRs.`,
+        }),
+      };
+    }
+  } catch (err) {
+    return {
+      plan: executionPlan,
+      receipt: finalizeReceipt({
+        run_id: input.run_id,
+        executed_at: input.executed_at,
+        disposition: 'PARTIAL_OPERATION_REQUIRES_REVIEW',
+        activation,
+        provenance,
+        governance_preflight: governancePreflight,
+        token_provider_invoked: true,
+        open_bot_pr_discovery_complete: false,
+        observed_open_bot_prs_global: null,
+        plan: executionPlan,
+        remote_action: {
+          attempted: true,
+          branch_name: executionPlan.bot_branch_name,
+          branch_created: true,
+          commit_sha: commitSha,
+          reconciliation_performed: true,
+        },
+        reason: `Pre-PR WB-G09 revalidation failed: ${err instanceof Error ? err.message : String(err)}`,
       }),
     };
   }
@@ -1862,6 +2161,9 @@ export async function executeControlledWriteBack(
         provenance,
         governance_preflight: governancePreflight,
         token_provider_invoked: true,
+        open_bot_pr_discovery_complete: true,
+        observed_open_bot_prs_global: prePrVerifiedCount,
+        open_bot_pr_numbers: [],
         plan: executionPlan,
         remote_action: {
           attempted: true,
@@ -1878,7 +2180,11 @@ export async function executeControlledWriteBack(
     };
   } catch (err) {
     // Reconcile remote PR list on ambiguous failure — NEVER blindly repeat PR creation!
-    const reconciledPrs = await adapter.listOpenPullRequests(executionPlan.target_repository).catch(() => []);
+    const reconciledDiscovery = await adapter.listOpenPullRequests(executionPlan.target_repository).catch(() => null);
+    const reconciledVerified = reconciledDiscovery
+      ? verifyOpenPrDiscoveryAndCountBotPrs(reconciledDiscovery, verifiedBotActorLogin)
+      : null;
+    const reconciledPrs = reconciledVerified?.ok ? reconciledVerified.pull_requests : [];
     const matched = findMatchingBotPr(reconciledPrs, executionPlan, verifiedBotActorLogin);
     if (matched?.kind === 'AUTHENTIC_BOT_PR' && matched.pr.draft) {
       return {
@@ -1891,6 +2197,9 @@ export async function executeControlledWriteBack(
           provenance,
           governance_preflight: governancePreflight,
           token_provider_invoked: true,
+          open_bot_pr_discovery_complete: true,
+          observed_open_bot_prs_global: prePrVerifiedCount,
+          open_bot_pr_numbers: [],
           plan: executionPlan,
           remote_action: {
             attempted: true,
@@ -1917,6 +2226,9 @@ export async function executeControlledWriteBack(
         provenance,
         governance_preflight: governancePreflight,
         token_provider_invoked: true,
+        open_bot_pr_discovery_complete: reconciledVerified?.ok ?? false,
+        observed_open_bot_prs_global: reconciledVerified?.ok ? reconciledVerified.observed_count : null,
+        open_bot_pr_numbers: reconciledVerified?.ok ? reconciledVerified.bot_pr_numbers : [],
         plan: executionPlan,
         remote_action: {
           attempted: true,
@@ -1943,7 +2255,7 @@ export function renderWriteBackReceiptMarkdown(receipt: WriteBackExecutionReceip
     `- **Execution plan digest:** \`${receipt.plan_digest ? receipt.plan_digest.slice(0, 16) : 'none'}\``,
     `- **Trusted Statistics main:** \`${receipt.provenance.trusted_statistics_main_sha ?? 'null'}\` | **Published commit:** \`${receipt.provenance.published_statistics_commit_sha ?? 'null'}\``,
     `- **Studio main:** \`${receipt.provenance.current_studio_main_sha ?? 'null'}\` | **Remodeling main:** \`${receipt.provenance.current_remodeling_main_sha ?? 'null'}\``,
-    `- **Evaluated proposal:** \`${receipt.evaluated_proposal_id ?? 'none'}\` | **PRs created:** \`${receipt.limits.prs_created_this_run}/${receipt.limits.max_prs_per_run}\``,
+    `- **Evaluated proposal:** \`${receipt.evaluated_proposal_id ?? 'none'}\` | **Limits (WB-G07/WB-G09):** per_run=\`${receipt.limits.prs_created_this_run}/${receipt.limits.max_prs_per_run}\`, global_open_bot_prs=\`${receipt.limits.observed_open_bot_prs_global ?? 'not_evaluated'}/${receipt.limits.max_open_bot_prs_global}\` (discovery_complete=\`${receipt.limits.open_bot_pr_discovery_complete ?? 'not_evaluated'}\`)`,
     `- **Remote action:** attempted=\`${receipt.remote_action.attempted}\`, branch=\`${receipt.remote_action.branch_name ?? 'none'}\`, PR=\`${receipt.remote_action.pr_number ?? receipt.remote_action.existing_pr_number ?? 'none'}\``,
     `- **Reason:** ${receipt.reason}`,
   ];

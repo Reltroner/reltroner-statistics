@@ -8,7 +8,9 @@ name: Controlled source write-back (Phase E.2 — default disabled)
 #  - Independent from STATISTICS_AUTO_PUBLISH_ENABLED (auto-publish NEVER implies write-back).
 #  - Never triggered by pull_request, pull_request_target, or arbitrary repository_dispatch payloads.
 #  - Strictly separates credential-free verification (`verify`) from privileged draft-PR submission (`submit_draft_pr`).
-#  - Authorized target: Reltroner/reltroner-studio generated country profile fields ONLY (draft PR, max 1/run, never main push, never auto-merge).
+#  - Authorized target: Reltroner/reltroner-studio generated country profile fields ONLY (draft PR,
+#    max_prs_per_run=1, ratified WB-G09 max_open_bot_prs_global=1 inside serialized concurrency group,
+#    never main push, never auto-merge, never auto-close/overwrite existing PRs).
 
 on:
   schedule:

@@ -288,10 +288,13 @@ export {
   evaluateWriteBackGovernancePreflight,
   executeControlledWriteBack,
   isAuthenticBotOwnedPr,
+  isAuthenticStatisticsBotCorrectionPr,
   parseBotPrMetadata,
   renderWriteBackReceiptMarkdown,
+  verifyOpenPrDiscoveryAndCountBotPrs,
   type ExecuteControlledWriteBackInput,
   type PublishedArtifactProvenanceInput,
+  type VerifiedOpenPrDiscoveryResult,
   type WriteBackTrustedWorkflowContext,
 } from './write-back.ts';
 export {
@@ -314,6 +317,7 @@ export {
   type CommitSingleFileParams,
   type CreateDraftPrParams,
   type ExistingPullRequestSummary,
+  type OpenPullRequestDiscoveryResult,
   type WriteBackActivationStatus,
   type WriteBackDisposition,
   type WriteBackExecutionPlan,

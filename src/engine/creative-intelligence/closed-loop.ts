@@ -45,6 +45,7 @@ const NON_ACTION_DISPOSITIONS = new Set<WriteBackExecutionReceipt['disposition']
   'POLICY_REJECTED',
   'VERIFICATION_FAILED',
   'PROPOSAL_STALE',
+  'GLOBAL_OPEN_PR_LIMIT_REACHED',
 ]);
 
 function makeRecordId(runId: string, issueId: string | null, prNumber: number | null): string {

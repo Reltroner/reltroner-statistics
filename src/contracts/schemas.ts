@@ -1469,6 +1469,10 @@ export const WriteBackExecutionReceiptSchema = z.object({
   limits: z.object({
     max_prs_per_run: z.literal(1),
     prs_created_this_run: z.number().int().min(0).max(1),
+    max_open_bot_prs_global: z.literal(1),
+    observed_open_bot_prs_global: z.number().int().nonnegative().nullable(),
+    open_bot_pr_discovery_complete: z.boolean().nullable(),
+    open_bot_pr_numbers: z.array(z.number().int().positive()),
   }),
   reason: z.string().min(1),
   limitations: z.array(z.string().min(1)).min(1),
@@ -1477,8 +1481,22 @@ export const WriteBackExecutionReceiptSchema = z.object({
   (r) => (r.disposition === 'DRAFT_PR_CREATED') === (r.remote_action.pr_number !== null && r.remote_action.pr_draft === true && r.limits.prs_created_this_run === 1),
   'DRAFT_PR_CREATED must confirm pr_number, pr_draft=true, and prs_created_this_run=1',
 ).refine(
-  (r) => r.disposition !== 'DRAFT_PR_CREATED' || (r.governance_preflight?.all_required_passed === true && typeof r.plan_digest === 'string' && r.token_provider_invoked === true),
-  'DRAFT_PR_CREATED requires all 15 RS-WB-GOV-001 governance preflight checks to PASS, exact plan_digest, and verified token acquisition',
+  (r) => r.disposition !== 'DRAFT_PR_CREATED' || (
+    r.governance_preflight?.all_required_passed === true
+    && typeof r.plan_digest === 'string'
+    && r.token_provider_invoked === true
+    && r.limits.open_bot_pr_discovery_complete === true
+    && r.limits.observed_open_bot_prs_global === 0
+  ),
+  'DRAFT_PR_CREATED requires all 15 RS-WB-GOV-001 preflight checks to PASS, exact plan_digest, verified token acquisition, and complete open-PR discovery confirming 0 open bot PRs under WB-G09',
+).refine(
+  (r) => r.disposition !== 'GLOBAL_OPEN_PR_LIMIT_REACHED' || (
+    r.limits.prs_created_this_run === 0
+    && r.limits.open_bot_pr_discovery_complete === true
+    && r.limits.observed_open_bot_prs_global !== null
+    && r.limits.observed_open_bot_prs_global >= r.limits.max_open_bot_prs_global
+  ),
+  'GLOBAL_OPEN_PR_LIMIT_REACHED must record prs_created_this_run=0, complete open-PR discovery, and observed_open_bot_prs_global >= max_open_bot_prs_global',
 ).refine(
   (r) => (r.disposition !== 'WRITE_BACK_DISABLED' && r.disposition !== 'NO_ELIGIBLE_PROPOSALS') || r.token_provider_invoked !== true,
   'Disabled or empty-proposal executions must NEVER invoke the privileged token provider',

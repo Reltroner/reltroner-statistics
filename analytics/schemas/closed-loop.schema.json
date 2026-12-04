@@ -171,6 +171,7 @@
               "VERIFICATION_FAILED",
               "CREDENTIAL_UNAVAILABLE",
               "DUPLICATE_PR_EXISTS",
+              "GLOBAL_OPEN_PR_LIMIT_REACHED",
               "DRAFT_PR_CREATED",
               "PARTIAL_OPERATION_REQUIRES_REVIEW"
             ]
