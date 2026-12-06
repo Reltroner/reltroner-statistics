@@ -1,5 +1,6 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import { CIVILIZATION_PAGES } from '../../lib/site.ts';
 import PageIntro from '../../components/PageIntro.astro';
 import ImageSlot from '../../components/ImageSlot.astro';
 import Notice from '../../components/Notice.astro';
@@ -165,5 +166,12 @@ const cellSymbol = (state: string | undefined) => (state === 'ASSIGNED' ? '●' 
         </table>
       </div>
     </div>
+  </section>
+  <section class="rs-container pb-12" aria-labelledby="civilization-domains">
+    <h2 id="civilization-domains" class="rs-h2">Civilization domains</h2>
+    <ul class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {CIVILIZATION_PAGES.map(({ href, label }) => <li><a class="rs-card block p-4" href={href}>{label}</a></li>)}
+    </ul>
+    <p class="mt-4"><a href="/methodology#civilization-records">Source records and methodology</a></p>
   </section>
 </BaseLayout>

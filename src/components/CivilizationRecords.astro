@@ -1,0 +1,272 @@
+---
+import type { CivilizationCell, CivilizationDomain } from '../contracts/civilization.ts';
+import { BUILDING_FUNCTIONS, CIVILIZATION_DOMAINS, HEIGHT_CLASSES } from '../domain/civilization.ts';
+import { getCivilization, getStats } from '../lib/data.ts';
+
+interface Props { domain: CivilizationDomain }
+const { domain } = Astro.props;
+const filterId = (name: string) => `civilization-${domain}-${name}`;
+const artifact = getCivilization();
+const countries = getStats().entities.filter((entity) => entity.kind === 'country');
+const datasets = artifact?.countries ?? [];
+const label = (value: string) => value.replace(/[_-]/g, ' ');
+const value = (cell: CivilizationCell | undefined) => cell == null ? 'Not assigned'
+  : typeof cell === 'object' ? cell.decimal : String(cell);
+const decimal = (cell: CivilizationCell | undefined) => cell && typeof cell === 'object' ? cell.decimal : undefined;
+const text = (cell: CivilizationCell | undefined) => typeof cell === 'string' && cell !== '' ? cell : undefined;
+const modelsFor = (row: Record<string, CivilizationCell>) => [text(row.model) ?? text(row.model_id), text(row.version)].filter(Boolean).join(' ');
+const periodFor = (row: Record<string, CivilizationCell>) => text(row.period) ?? text(row.calendar) ?? decimal(row.year);
+const views = datasets.map(({ dataset, path }) => {
+  const tables = Object.entries(dataset.tables).filter(([name, table]) => name !== 'metrics' && table.domain === domain);
+  const metrics = (dataset.tables.metrics?.rows ?? []).filter((row) => typeof row.id === 'string' && dataset.metric_routes[row.id]?.domain === domain);
+  const submodels = [...new Set([
+    ...tables.map(([, table]) => table.submodel),
+    ...metrics.map((row) => typeof row.id === 'string' ? dataset.metric_routes[row.id]?.submodel ?? '' : ''),
+  ])].filter(Boolean).sort();
+  const rows = [...metrics, ...tables.flatMap(([, table]) => table.rows)];
+  return { dataset, path, tables, metrics, submodels, rows };
+});
+const submodels = [...new Set(views.flatMap((v) => v.submodels))].sort();
+const models = [...new Set(views.flatMap(({ rows, dataset }) => [
+  ...rows.map(modelsFor), ...dataset.ratification_events.filter(event => dataset.metric_routes[event.metric_id]?.domain === domain).map(event => event.model_version),
+]))].filter(Boolean).sort();
+const periods = [...new Set(views.flatMap(({ rows, dataset }) => [
+  ...rows.map(periodFor), ...dataset.ratification_events.filter(event => dataset.metric_routes[event.metric_id]?.domain === domain).map(event => event.period),
+]))].filter(Boolean).sort();
+const sourceUrl = (path: string) => artifact
+  ? `https://github.com/Reltroner/reltroner-studio/blob/${artifact.source.commit_sha}/${path}` : null;
+const planets = [...(artifact?.planetary_sdi?.ledger.worlds ?? [])].sort((a, b) => Number(b.sdi) - Number(a.sdi));
+const powerSeries = [
+  ['RNESM_V02.domestic_actual', 'Modeled domestic load'], ['RNESM_V02.gross_available', 'Gross available generation'],
+  ['RTECM.peak_generation_gross', 'Modeled gross peak requirement'], ['RNESM_V02.nameplate', 'Nameplate capacity'],
+  ['RTECM.normal_terminal_capacity', 'Normal thermal train'], ['RTECM.peak_terminal_capacity', 'Peak main thermal train'],
+  ['RTECM.emergency_capacity', 'Independent emergency thermal capacity'],
+] as const;
+---
+<section class="rs-container pb-12" id="civilization-records" data-civilization-records>
+  <h2 class="rs-h2">{CIVILIZATION_DOMAINS[domain]} records</h2>
+  {domain === 'worlds' && (
+    <div class="rs-table-wrap mt-4" tabindex="0" aria-label="Planetary SDI comparison">
+      <table class="rs-table">
+        <caption>Planetary SDI for the four profiled Central worlds</caption>
+        <thead><tr><th scope="col">World</th><th scope="col">SDI</th><th scope="col">Authority</th></tr></thead>
+        <tbody>{planets.map((planet) => <tr><th scope="row">{planet.name}</th><td>{planet.sdi}</td><td>{label(planet.authority)}</td></tr>)}</tbody>
+      </table>
+      {planets.length ? <p>Profiled range {planets.at(-1)?.sdi}–{planets[0]?.sdi}. <a href={sourceUrl(artifact!.planetary_sdi!.path)}>Source ledger</a></p>
+        : <p>No planetary ledger is assigned at this source revision.</p>}
+    </div>
+  )}
+  {domain === 'structure' && (
+    <div class="mt-4">
+      <p>The source supplies representative heights. Exact height ranges and class counts remain unrecovered. Height-by-function counts are unavailable.</p>
+      <div class="rs-table-wrap mt-4" tabindex="0" aria-label="National height class coverage">
+        <table class="rs-table">
+          <caption>National building counts by exclusive height class</caption>
+          <thead><tr><th scope="col">Nation</th>{HEIGHT_CLASSES.map((height) => <th scope="col">{height}</th>)}<th scope="col">Range coverage</th></tr></thead>
+          <tbody>{countries.map((country) => <tr><th scope="row"><a href={`/countries#${country.id.replace(':', '-')}`}>{country.name}</a></th>
+            {HEIGHT_CLASSES.map(() => <td>Not assigned</td>)}<td>{datasets.some(({ dataset }) => dataset.country_id === country.id.slice('country:'.length)) ? 'Range not recovered' : 'Not assigned'}</td></tr>)}</tbody>
+        </table>
+      </div>
+      <div class="rs-table-wrap mt-4" tabindex="0" aria-label="Building function coverage">
+        <table class="rs-table">
+          <caption>Building functions by nation. Counts with unresolved overlap cannot be added.</caption>
+          <thead><tr><th scope="col">Function</th>{countries.map((country) => <th scope="col">{country.name}</th>)}</tr></thead>
+          <tbody>{Object.entries(BUILDING_FUNCTIONS).map(([id, name]) => <tr><th scope="row">{name}</th>{countries.map((country) => {
+            const dataset = datasets.find(({ dataset }) => country.id === `country:${dataset.country_id}`)?.dataset;
+            const row = dataset?.tables.skyscraper_function_scope?.rows.find((row) => row.function === id);
+            return <td>{value(row?.count)}{row?.count != null && <span> · {label(value(row.status).toLowerCase())}</span>}</td>;
+          })}</tr>)}</tbody>
+        </table>
+      </div>
+    </div>
+  )}
+  {domain === 'energy' && <div class="mt-4">
+    <p>Supply, demand, conversion losses, reserved capacity and thermal flows have separate units and scopes. The normal thermal train is part of the peak main train. The emergency ledger is separate. Firm peak generation remains open in the supplied model.</p>
+    <div class="rs-table-wrap mt-4" tabindex="0" aria-label="National energy accounting coverage">
+      <table class="rs-table">
+        <caption>Source-model power observations (PW). Each row has its own scope.</caption>
+        <thead><tr><th scope="col">Observation</th>{countries.map((country) => <th scope="col">{country.name}</th>)}</tr></thead>
+        <tbody>{powerSeries.map(([id, title]) => <tr><th scope="row">{title}</th>{countries.map((country) => {
+          const dataset = datasets.find(({ dataset }) => country.id === `country:${dataset.country_id}`)?.dataset;
+          const row = dataset?.tables.metrics?.rows.find((row) => row.id === id && row.unit === 'PW');
+          return <td>{value(row?.value)}{row?.value != null && <span> · {label(value(row.status).toLowerCase())}</span>}</td>;
+        })}</tr>)}</tbody>
+      </table>
+    </div>
+    {views.filter(({ dataset }) => dataset.tables.generation_mix?.rows?.length).map(({ dataset }) => (
+      <div class="rs-table-wrap mt-4" tabindex="0" aria-label="Source generation mix">
+        <table class="rs-table">
+          <caption>{countries.find(country => country.id === `country:${dataset.country_id}`)?.name} source scenario generation mix</caption>
+          <thead><tr><th scope="col">Generation source</th><th scope="col">Share</th><th scope="col">Gross available (PW)</th></tr></thead>
+          <tbody>{dataset.tables.generation_mix!.rows.map(row => {
+            const share = decimal(row.share);
+            const fraction = share === undefined ? NaN : Number(share);
+            const name = label(value(row.source));
+            return <tr><th scope="row">{name}</th><td>{value(row.share)} {fraction >= 0 && fraction <= 1 && <meter min="0" max="1" value={fraction} aria-label={`${name} share`} />}</td>
+              <td>{value(row.available_gross_PW)}</td></tr>;
+          })}</tbody>
+        </table>
+      </div>
+    ))}
+  </div>}
+  <div class="mt-4 flex flex-wrap gap-4" data-civilization-filters hidden>
+    <div class="min-w-0">
+      <label class="block" for={filterId('country')}>Nation</label>
+      <select id={filterId('country')} class="rs-select block max-w-full" data-civilization-country>
+        <option value="all">All source records</option>
+        {countries.map((country) => <option value={country.id.slice('country:'.length)}>{country.name}</option>)}
+      </select>
+    </div>
+    <div class="min-w-0">
+      <label class="block" for={filterId('submodel')}>Submodel</label>
+      <select id={filterId('submodel')} class="rs-select block max-w-full" data-civilization-submodel>
+        <option value="all">All submodels</option>
+        {submodels.map((submodel) => <option value={submodel}>{label(submodel)}</option>)}
+      </select>
+    </div>
+    <div class="min-w-0">
+      <label class="block" for={filterId('status')}>Source status</label>
+      <select id={filterId('status')} class="rs-select block max-w-full" data-civilization-status>
+        <option value="all">All source statuses</option>
+        {['CANON_BASELINE', 'RATIFIED', 'DERIVED_RATIFIED', 'DISCOVERY', 'HISTORICAL', 'REPORTED_UNVERIFIED', 'SUPERSEDED', 'UNASSIGNED'].map((status) => <option value={status}>{label(status.toLowerCase())}</option>)}
+      </select>
+    </div>
+    {models.length > 0 && <div class="min-w-0">
+      <label class="block" for={filterId('model')}>Model or version</label>
+      <select id={filterId('model')} class="rs-select block max-w-full" data-civilization-model>
+        <option value="all">All models and versions</option>
+        {models.map((model) => <option value={model}>{model}</option>)}
+      </select>
+    </div>}
+    {periods.length > 0 && <div class="min-w-0">
+      <label class="block" for={filterId('period')}>Source period</label>
+      <select id={filterId('period')} class="rs-select block max-w-full" data-civilization-period>
+        <option value="all">All source periods</option>
+        {periods.map((period) => <option value={period}>{period}</option>)}
+      </select>
+    </div>}
+    <div class="min-w-0">
+      <label class="block" for={filterId('query')}>Search records</label>
+      <input id={filterId('query')} class="rs-input block max-w-full" type="search" data-civilization-query />
+    </div>
+  </div>
+  {artifact && <p class="mt-4 flex flex-wrap gap-4"><a href="/data/civilization.json" download>Download all source records as JSON</a><a href="/data/civilization.csv" download>Download all source records as CSV</a></p>}
+  <p class="mt-4" data-civilization-empty role="status" hidden={views.some(({ tables, metrics }) => tables.length || metrics.length)}>No matching national observations are assigned.</p>
+  {views.map(({ dataset, path, tables, metrics }) => (
+    <article class="mt-5 min-w-0" data-civilization-dataset={dataset.country_id}>
+      <h3 class="rs-h3">{countries.find((country) => country.id === `country:${dataset.country_id}`)?.name ?? dataset.country_id}</h3>
+      <p class="my-2"><a href={sourceUrl(path)}>Source ledger {dataset.metadata.version}</a> · {tables.length} source tables · {metrics.length} routed metrics</p>
+      {metrics.length > 0 && <details class="mb-3 rounded-xl border border-line p-3" data-civilization-block>
+        <summary class="cursor-pointer font-semibold">Metric definitions and values</summary>
+        <div class="rs-table-wrap mt-3" tabindex="0" aria-label="Metric definitions and values">
+          <table class="rs-table">
+            <thead><tr>{['Metric', 'Model', 'Submodel', 'Value', 'Unit', 'Source status', 'Effective status', 'Evidence'].map((header) => <th scope="col">{header}</th>)}</tr></thead>
+            <tbody>{metrics.map((row) => {
+              const id = String(row.id);
+              const receipt = dataset.ratification_events.find((event) => event.metric_id === id);
+              const index = dataset.tables.metrics!.rows.indexOf(row);
+              return <tr data-civilization-row data-submodel={dataset.metric_routes[id]?.submodel} data-status={value(row.status)}
+                data-model={modelsFor(row)} data-version={receipt?.model_version} data-period={receipt?.period ?? periodFor(row)}>
+                <th scope="row">{id}</th><td>{receipt?.model_version ?? value(row.model)}</td><td>{label(dataset.metric_routes[id]?.submodel ?? '')}</td><td data-decimal={decimal(row.value)} data-unit={value(row.unit)} data-missing={row.value == null ? 'true' : undefined}>{value(row.value)}</td>
+                <td>{value(row.unit)}</td><td>{value(row.status)}</td><td>{receipt ? `${receipt.effective_status} · conditional design` : 'Source status retained'}</td>
+                <td><code>/tables/metrics/{index}</code>{receipt && <p>{receipt.period}. {receipt.engineering_limit}</p>}</td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>
+      </details>}
+      {tables.map(([name, table]) => {
+        const headers = [...new Set(table.rows.flatMap(Object.keys))];
+        return <details id={`${dataset.country_id}-${name}`} class="mb-3 rounded-xl border border-line p-3" data-civilization-block>
+          <summary class="cursor-pointer font-semibold">{label(name)} · {table.rows.length} records</summary>
+          <div class="rs-table-wrap mt-3" tabindex="0" aria-label={label(name)}>
+            <table class="rs-table">
+              <thead><tr><th scope="col">Source row</th>{headers.map((key) => <th scope="col">{label(key)}</th>)}</tr></thead>
+              <tbody>{table.rows.map((row, index) => <tr data-civilization-row data-submodel={table.submodel} data-status={value(row.status)} data-model={modelsFor(row)} data-period={periodFor(row)}>
+                <th scope="row" data-decimal={String(index + 1)}>{index + 1}</th>{headers.map((key) => <td data-decimal={decimal(row[key])} data-unit={value(row.unit)} data-missing={row[key] == null ? 'true' : undefined}>{value(row[key])}</td>)}
+              </tr>)}</tbody>
+            </table>
+          </div>
+        </details>;
+      })}
+    </article>
+  ))}
+</section>
+
+<script>
+  import { compareCivilizationDecimals } from '../domain/civilization.ts';
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-civilization-records]')) {
+    const country = root.querySelector<HTMLSelectElement>('[data-civilization-country]')!;
+    const submodel = root.querySelector<HTMLSelectElement>('[data-civilization-submodel]')!;
+    const query = root.querySelector<HTMLInputElement>('[data-civilization-query]')!;
+    const status = root.querySelector<HTMLSelectElement>('[data-civilization-status]')!;
+    const model = root.querySelector<HTMLSelectElement>('[data-civilization-model]');
+    const period = root.querySelector<HTMLSelectElement>('[data-civilization-period]');
+    const empty = root.querySelector<HTMLElement>('[data-civilization-empty]')!;
+    const groups = [...root.querySelectorAll<HTMLElement>('[data-civilization-dataset]')];
+    const initial = new URLSearchParams(window.location.search).get('country');
+    if (initial && [...country.options].some((option) => option.value === initial)) country.value = initial;
+    const requestedTable = groups.flatMap((group) => [...group.querySelectorAll<HTMLDetailsElement>('details[id]')])
+      .find((details) => `#${details.id}` === window.location.hash);
+    if (requestedTable) requestedTable.open = true;
+    function filter() {
+      const term = query.value.trim().toLowerCase();
+      const revealMatches = term !== '' || submodel.value !== 'all' || status.value !== 'all'
+        || (model?.value ?? 'all') !== 'all' || (period?.value ?? 'all') !== 'all';
+      let visible = false;
+      for (const group of groups) {
+        group.hidden = country.value !== 'all' && country.value !== group.dataset.civilizationDataset;
+        for (const table of group.querySelectorAll<HTMLDetailsElement>('[data-civilization-block]')) {
+          const rows = [...table.querySelectorAll<HTMLTableRowElement>('[data-civilization-row]')];
+          for (const row of rows) row.hidden = (submodel.value !== 'all' && row.dataset.submodel !== submodel.value)
+            || (status.value !== 'all' && row.dataset.status !== status.value)
+            || (model !== null && model.value !== 'all' && row.dataset.model !== model.value && row.dataset.version !== model.value)
+            || (period !== null && period.value !== 'all' && row.dataset.period !== period.value)
+            || (term !== '' && !row.textContent?.toLowerCase().includes(term));
+          table.hidden = rows.every((row) => row.hidden);
+          if (!group.hidden && !table.hidden && revealMatches) table.open = true;
+          visible ||= !group.hidden && !table.hidden;
+        }
+      }
+      empty.hidden = visible;
+    }
+    root.querySelector<HTMLElement>('[data-civilization-filters]')!.hidden = false;
+    country.addEventListener('change', filter);
+    submodel.addEventListener('change', filter);
+    status.addEventListener('change', filter);
+    model?.addEventListener('change', filter);
+    period?.addEventListener('change', filter);
+    query.addEventListener('input', filter);
+    filter();
+    for (const table of root.querySelectorAll<HTMLTableElement>('[data-civilization-block] table')) {
+      const body = table.tBodies[0];
+      if (!body) continue;
+      const headings = [...(table.tHead?.rows[0]?.cells ?? [])];
+      for (const [column, heading] of headings.entries()) {
+        const assignedUnits = new Set([...body.rows].map((row) => row.cells[column]?.dataset.unit).filter(Boolean));
+        if (assignedUnits.size > 1) continue;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'underline decoration-dotted';
+        button.textContent = heading.textContent;
+        heading.replaceChildren(button);
+        button.addEventListener('click', () => {
+          const ascending = heading.getAttribute('aria-sort') !== 'ascending';
+          for (const other of headings) other.removeAttribute('aria-sort');
+          heading.setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
+          const rows = [...body.rows].sort((left, right) => {
+            const a = left.cells[column]!, b = right.cells[column]!;
+            if (a.dataset.missing !== b.dataset.missing) return a.dataset.missing ? 1 : -1;
+            const leftText = a.textContent ?? '', rightText = b.textContent ?? '';
+            const order = a.dataset.decimal !== undefined && b.dataset.decimal !== undefined
+              ? compareCivilizationDecimals(a.dataset.decimal, b.dataset.decimal)
+              : leftText === rightText ? 0 : leftText < rightText ? -1 : 1;
+            return ascending ? order : -order;
+          });
+          body.append(...rows);
+        });
+      }
+    }
+  }
+</script>

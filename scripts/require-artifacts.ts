@@ -6,7 +6,7 @@ import { ArtifactManifestSchema } from '../src/contracts/schemas.ts';
 import { sha256Hex } from '../src/engine/git-objects.ts';
 import { ROOT } from './lib/context.ts';
 
-const dir = path.join(ROOT, 'artifacts');
+const dir = path.resolve(process.env.RELTRONER_ARTIFACTS_DIR || path.join(ROOT, 'artifacts'));
 const file = path.join(dir, 'manifest.json');
 if (!fs.existsSync(file)) {
   process.stderr.write('No artifacts/manifest.json. Run "npm run pipeline" (reads GitHub read-only; set GITHUB_TOKEN) before building.\n');

@@ -6,16 +6,20 @@
  *
  *   node scripts/pipeline.ts                                   # resolve main of both repos, then pin
  *   node scripts/pipeline.ts --production-sha <sha> --remodeling-sha <sha>
+ *   Add --require-civilization to require both civilization ledgers in the pinned source pair.
+ *   Add --artifact-root <existing scratch directory> to qualify a candidate away from live artifacts.
  *   node scripts/pipeline.ts --skip-python                     # analytics marked unavailable
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { z } from 'zod';
+import { readCivilization, verifyCivilizationMirrors } from '../src/adapters/civilization.ts';
 import { verifyDeployment } from '../src/adapters/deployment.ts';
 import { promoteStagingArtifacts, readLastKnownGoodManifest, writePipelineDiagnosticReport } from '../src/adapters/diagnostic-writer.ts';
 import { loadVerifiedBaselineFromDir } from '../src/adapters/lifecycle-baseline.ts';
 import { loadGitHubSnapshot } from '../src/adapters/snapshot.ts';
+import { CivilizationArtifactSchema } from '../src/contracts/civilization.ts';
 import { AnalyticsSchema, ArtifactManifestSchema, AuditSchema, CompositionSchema, CreativeArtifactSchema, DecisionArtifactSchema, FindingLifecycleArtifactSchema, GraphSchema, PatchProposalArtifactSchema, QaReportSchema, RemediationEvidenceArtifactSchema, StatisticsDatasetSchema } from '../src/contracts/schemas.ts';
 import type { DiagnosticFailureStage } from '../src/domain/diagnostics.ts';
 import { SHA_RE } from '../src/domain/source.ts';
@@ -33,8 +37,8 @@ import { ROOT, createCache, createClient, parseArgs, writeJsonAtomic } from './l
 
 const args = parseArgs(
   process.argv.slice(2),
-  ['--production-sha', '--remodeling-sha', '--production-ref', '--remodeling-ref', '--baseline-dir', '--baseline-unavailable-reason', '--diagnostics-dir'],
-  ['--skip-python', '--require-production-baseline'],
+  ['--production-sha', '--remodeling-sha', '--production-ref', '--remodeling-ref', '--baseline-dir', '--baseline-unavailable-reason', '--diagnostics-dir', '--artifact-root'],
+  ['--skip-python', '--require-production-baseline', '--require-civilization'],
 );
 const str = (k: string) => (typeof args[k] === 'string' ? (args[k] as string) : undefined);
 const log = (m: string) => process.stderr.write(`[pipeline] ${m}\n`);
@@ -43,13 +47,18 @@ const steps: Array<{ id: string; status: 'COMPLETED' | 'SKIPPED'; detail: string
 const client = createClient();
 const cache = createCache();
 const started = new Date();
-const staging = path.join(ROOT, 'artifacts.staging');
-const live = path.join(ROOT, 'artifacts');
-const previous = path.join(ROOT, 'artifacts.previous');
+const artifactRoot = str('--artifact-root');
+const outputRoot = artifactRoot ? fs.realpathSync(path.resolve(artifactRoot)) : ROOT;
+const staging = path.join(outputRoot, 'artifacts.staging');
+const live = path.join(outputRoot, 'artifacts');
+const previous = path.join(outputRoot, 'artifacts.previous');
+if (artifactRoot && [staging, live, previous].some(dir => fs.lstatSync(dir, { throwIfNoEntry: false }))) {
+  throw new Error('Candidate artifact root must have no existing artifact directories');
+}
 const diagnosticsDirArg = str('--diagnostics-dir');
 const diagnosticsDir = diagnosticsDirArg
   ? (path.isAbsolute(diagnosticsDirArg) ? diagnosticsDirArg : path.resolve(ROOT, diagnosticsDirArg))
-  : path.join(ROOT, 'diagnostics');
+  : path.join(outputRoot, 'diagnostics');
 const runId = process.env.GITHUB_RUN_ID
   ? `gh-run-${process.env.GITHUB_RUN_ID}`
   : `local-${started.toISOString().replace(/[:.]/g, '-')}`;
@@ -81,6 +90,11 @@ try {
   ]);
   attemptedProductionSha = production.identity.commit_sha;
   attemptedRemodelingSha = remodeling.identity.commit_sha;
+  const civilization = await readCivilization(production);
+  if (args['--require-civilization'] || civilization.countries.length > 0 || civilization.planetary_sdi) {
+    const mirrors = await verifyCivilizationMirrors(civilization, remodeling);
+    for (const mirror of mirrors) log(`${mirror.path}: matching civilization blob ${mirror.blob_sha}; SHA-256 ${mirror.sha256}`);
+  }
   steps.push({ id: 'ingest', status: 'COMPLETED', detail: `production ${production.identity.commit_sha.slice(0, 12)}, remodeling ${remodeling.identity.commit_sha.slice(0, 12)}; root trees recomputed and verified` });
   log(steps.at(-1)!.detail);
 
@@ -98,6 +112,11 @@ try {
 
   currentStage = 'observations';
   const stats = await extractStatistics(production, remodeling);
+  for (const { dataset } of civilization.countries) {
+    if (!stats.entities.some((entity) => entity.kind === 'country' && entity.id === `country:${dataset.country_id}`)) {
+      throw new Error(`Civilization source references an unknown country: ${dataset.country_id}`);
+    }
+  }
   steps.push({ id: 'observations', status: 'COMPLETED', detail: `${stats.observations.length} production observations, ${stats.proposals.length} remodeling proposals, ${stats.evidence_checks.filter((e) => e.status === 'VERIFIED').length}/${stats.evidence_checks.length} evidence rules verified` });
   log(steps.at(-1)!.detail);
 
@@ -220,6 +239,7 @@ try {
   write('remediation.json', remediation);
   write('patch-proposals.json', patchProposals);
   write('composition.json', composition);
+  write('civilization.json', civilization);
 
   currentStage = 'analytics';
   if (args['--skip-python']) {
@@ -290,6 +310,7 @@ try {
   const gates: Array<[string, z.ZodType]> = [
     ['audit.json', AuditSchema], ['observations.json', StatisticsDatasetSchema], ['qa.json', QaReportSchema], ['graph.json', GraphSchema], ['creative.json', CreativeArtifactSchema], ['lifecycle.json', FindingLifecycleArtifactSchema], ['remediation.json', RemediationEvidenceArtifactSchema], ['patch-proposals.json', PatchProposalArtifactSchema], ['composition.json', CompositionSchema], ['decisions.json', DecisionArtifactSchema],
     ...(fs.existsSync(analyticsPath) ? [['analytics.json', AnalyticsSchema] as [string, z.ZodType]] : []),
+    ['civilization.json', CivilizationArtifactSchema],
   ];
   for (const [name, schema] of gates) {
     const parsed = schema.safeParse(JSON.parse(fs.readFileSync(path.join(staging, name), 'utf8')));

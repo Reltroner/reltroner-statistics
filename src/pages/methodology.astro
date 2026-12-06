@@ -1,5 +1,6 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
+import CivilizationRecords from '../components/CivilizationRecords.astro';
 import PageIntro from '../components/PageIntro.astro';
 import StatusBadge from '../components/StatusBadge.astro';
 import { getContext } from '../lib/data.ts';
@@ -80,4 +81,5 @@ const toc = [
       <p>Eight formats are equally selectable: JSON, CSV, XLSX, TXT, Markdown, HTML, PDF and XML. All render one canonical report model. HTML is self-contained, and the PDF is printed from that same HTML by headless Chromium, so there is one visual template. CSV prefixes formula-like text with an apostrophe; XLSX never writes formulas and stores formula-like text as literal text. XML validates against <a href="/reports/report.xsd">report.xsd</a>. ZIP bundles have sorted, path-safe entries, fixed timestamps, a manifest with the source SHA pair and rules version, and SHA-256 checksums.</p>
     </article>
   </div>
+  <CivilizationRecords domain="methodology" />
 </BaseLayout>

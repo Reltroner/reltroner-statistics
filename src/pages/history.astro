@@ -1,5 +1,6 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
+import CivilizationRecords from '../components/CivilizationRecords.astro';
 import PageIntro from '../components/PageIntro.astro';
 import ImageSlot from '../components/ImageSlot.astro';
 import Notice from '../components/Notice.astro';
@@ -64,4 +65,5 @@ const coverage = analytics?.history.series ?? [];
       </Notice>
     </div>
   </section>
+  <CivilizationRecords domain="history" />
 </BaseLayout>

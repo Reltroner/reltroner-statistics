@@ -1,0 +1,16 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import PageIntro from '../../components/PageIntro.astro';
+import CivilizationRecords from '../../components/CivilizationRecords.astro';
+import { CIVILIZATION_PAGES } from '../../lib/site.ts';
+
+export function getStaticPaths() {
+  return CIVILIZATION_PAGES.map((page) => ({ params: { civilization: page.domain }, props: page }));
+}
+const { domain, label } = Astro.props;
+const description = `Explore ${label.toLowerCase()} records, model coverage and evidence from the pinned Studio source.`;
+---
+<BaseLayout title={label} description={description}>
+  <PageIntro title={label} lede={description} eyebrow="Statistics" sources={['production', 'model', 'statistics']} crumbs={[{ href: '/statistics', label: 'Statistics' }, { label }]} />
+  <CivilizationRecords domain={domain} />
+</BaseLayout>
