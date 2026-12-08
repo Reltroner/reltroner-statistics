@@ -86,6 +86,7 @@ test('civilization artifact validates receipt operands and requires matching mir
         { id: 'input', value: { decimal: '1' } }, { id: 'result', value: { decimal: '24' }, status: 'DISCOVERY', unit: 'hour' },
       ] },
       formula_registry: { domain: 'methodology', submodel: 'formulas', rows: [{ formula_id: 'test-formula', unit: 'hour' }] },
+      calendars: { domain: 'methodology', submodel: 'calendar', rows: [{ days: { decimal: '1' }, name: 'test', unknown: null }] },
     },
     metric_routes: { input: { domain: 'methodology', submodel: 'calendar' }, result: { domain: 'methodology', submodel: 'calendar' } },
     validation: { verified_recorded_operand_pairs: 0, independent_checks: [] },
@@ -124,10 +125,15 @@ test('civilization artifact validates receipt operands and requires matching mir
     ...mirror, async readBlob() { return new TextEncoder().encode('corrupt mirror fixture'); },
   }), /failed blob verification/);
   const event = dataset.ratification_events[0]!;
+  const tableOperand = { ...event, dependency_pointers: ['/tables/calendars/0/days'] };
+  assert.equal(CivilizationSourceSchema.safeParse({ ...dataset, ratification_events: [tableOperand] }).success, true);
   for (const invalid of [
     { decimal_result: '25' }, { formula_pointer: '/tables/formula_registry/1' },
     { dependency_pointers: ['/tables/metrics/1/value'] }, { dependency_pointers: ['/tables/metrics/4/value'] },
     { dependency_pointers: ['/tables/metrics/0/value', '/tables/metrics/0/value'] },
+    { dependency_pointers: ['/tables/calendars/0/name'] }, { dependency_pointers: ['/tables/calendars/0/unknown'] },
+    { dependency_pointers: ['/tables/calendars/1/days'] }, { dependency_pointers: ['/tables/calendars/00/days'] },
+    { dependency_pointers: ['/tables/calendars/0/toString'] }, { dependency_pointers: ['/tables/missing/0/days'] },
   ]) {
     assert.equal(CivilizationSourceSchema.safeParse({ ...dataset, ratification_events: [{ ...event, ...invalid }] }).success, false);
   }

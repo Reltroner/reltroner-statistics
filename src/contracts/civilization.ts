@@ -50,9 +50,14 @@ export const CivilizationSourceSchema = z.object({
     const pointers = new Set(event.dependency_pointers);
     const upstream: string[] = [];
     const validDependencies = pointers.size > 0 && pointers.size === event.dependency_pointers.length && [...pointers].every((pointer) => {
-      const dependencyIndex = /^\/tables\/metrics\/(0|[1-9]\d*)\/value$/.exec(pointer)?.[1];
-      const dependency = dependencyIndex === undefined ? undefined : metrics[Number(dependencyIndex)];
-      if (!dependency || typeof dependency.id !== 'string' || dependency.id === event.metric_id || dependency.value == null) return false;
+      const [, table, rowIndex, field] = /^\/tables\/([A-Za-z0-9_]+)\/(0|[1-9]\d*)\/([A-Za-z0-9_]+)$/.exec(pointer) ?? [];
+      if (!table || !rowIndex || !field) return false;
+      const rows = Object.hasOwn(source.tables, table) ? source.tables[table]?.rows : undefined;
+      const dependency = rows?.[Number(rowIndex)];
+      const operand = dependency && Object.hasOwn(dependency, field) ? dependency[field] : undefined;
+      if (!operand || typeof operand !== 'object') return false;
+      if (table !== 'metrics') return true;
+      if (field !== 'value' || typeof dependency?.id !== 'string' || dependency.id === event.metric_id) return false;
       upstream.push(dependency.id);
       return true;
     });
