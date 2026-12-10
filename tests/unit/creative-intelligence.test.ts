@@ -24,8 +24,73 @@ import { buildReportDocument, type ReportContext } from '../../src/export/model.
 import { EXPORT_FORMATS, makeExportPlan } from '../../src/export/plan.ts';
 import { RVD_FIXTURE, SHA_A, SHA_B, creativeSnapshots, creativeWorld } from '../fixtures/creative-fixture.ts';
 import { nccmFixture } from '../fixtures/nccm-fixture.ts';
+import { CUTTER_RECORD_PATH, parseHistoricalRecord } from '../../src/engine/creative-intelligence/historical-record.ts';
 
 const RVD = 'content/factions/reltronland-vs-depcutland.md';
+
+const cutterRecord = `# Historical test fixture
+
+## Timeline
+
+| Canon period | Event / constraint |
+|---|---|
+| 2890 BAC | First Depeisitian Arrival |
+| 2800 BAC | Maple Concord |
+| 2390 BAC | Early Cutter investigation |
+| 1673 BAC | Depeisit–Cistheta Pact |
+| 1256 BAC | Cisthetan emissaries reach Asthortera |
+| 1251 BAC | Archimedes solves the mystery |
+| 1211 BAC | First Depeisit Wave |
+
+## Biological ancestry
+
+| Ancestor | Descendant | Relationship | Generational depth |
+|---|---|---|---:|
+| Cut | Archimedes Cutter | Biological ancestor | Unknown |
+| Archimedes Cutter | Dr. Westley Watson | Direct lineal biological ancestor | Unknown |
+| Cut | Schrödinger Cutter | Biological great-grandparent | 3 |
+
+## Historical relationships
+
+| Person or polity | Relationship | Person, polity or event |
+|---|---|---|
+| Scot Stetson | Founding Father | Stelpadland |
+| Schrödinger Cutter | Official Co-Founder | Stelpadland |
+| Archimedes Cutter | Collaborated with | Michelognale Cutter |
+`;
+
+test('historical extraction preserves chronology, typed genealogy and exact source authority', async () => {
+  const source = { [CUTTER_RECORD_PATH]: cutterRecord };
+  const { creative, graph, prod } = await creativeWorld({ production: source, remodeling: source });
+  const indexed = creative.entities.filter(entity => entity.attributes.historical_record_event === true);
+  const arrival = indexed.find(entity => entity.name === 'First Depeisitian Arrival');
+  const wave = indexed.find(entity => entity.name === 'First Depeisit Wave');
+  assert.equal(arrival?.historical_bac?.start_bac, 2890);
+  assert.equal(wave?.historical_bac?.start_bac, 1211);
+  assert.equal(arrival?.source_side, 'both');
+  assert.equal(arrival?.blob_sha, prod.entries.get(CUTTER_RECORD_PATH)?.sha);
+  assert.equal(arrival?.commit_sha, prod.identity.commit_sha);
+  const verified = creative.relationships.filter(edge => edge.type === 'BIOLOGICAL_ANCESTOR_OF');
+  assert.equal(verified.length, 3);
+  assert.ok(verified.every(edge => edge.causal_class === 'HISTORICAL_CONTEXT' && edge.evidence_line));
+  assert.ok(verified.some(edge => edge.source_id === 'nar:character:archimedes-cutter' && edge.target_id === 'nar:character:westley-watson'));
+  assert.ok(!verified.some(edge => edge.source_id === 'nar:character:cut' && edge.target_id === 'nar:character:westley-watson'));
+  assert.equal(isVerifiedNarrativeDependency('BIOLOGICAL_ANCESTOR_OF', 'VERIFIED_SOURCE_GROUNDED'), false);
+  assert.ok(graph.edges.some(edge => edge.type === 'FOUNDED' && edge.source === 'nar:character:scot-stetson'));
+  assert.ok(graph.edges.some(edge => edge.type === 'CO_FOUNDED' && edge.source === 'nar:character:schrodinger-cutter'));
+  assert.ok(graph.edges.some(edge => edge.type === 'COLLABORATED_WITH'));
+  const proposal = await creativeWorld({ remodeling: source });
+  assert.ok(proposal.creative.entities.some(entity => entity.name === 'First Depeisitian Arrival' && entity.canon_status === 'PROPOSED'));
+  assert.ok(proposal.creative.relationships.filter(edge => edge.type === 'BIOLOGICAL_ANCESTOR_OF')
+    .every(edge => edge.source_side === 'remodeling' && edge.verification === 'DECLARED_PROVENANCE'));
+});
+
+test('historical parser rejects cycles, invalid great-grandparent depth and inverted BAC chronology', () => {
+  const read = (value: string) => parseHistoricalRecord(value.split('\n'));
+  assert.throws(() => read(cutterRecord.replace('| Cut | Archimedes Cutter |', '| Dr. Westley Watson | Archimedes Cutter |')), /Cyclic/);
+  assert.throws(() => read(cutterRecord.replace('great-grandparent | 3', 'great-grandparent | 4')), /Unsupported biological/);
+  assert.throws(() => read(cutterRecord.replace('2890 BAC', '1200 BAC')), /BAC order/);
+});
 
 test('evidence resolver: a citation is the matched sentence at its line, and there is no fallback', async () => {
   const { prod } = creativeSnapshots();

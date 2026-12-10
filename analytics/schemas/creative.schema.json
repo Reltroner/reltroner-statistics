@@ -962,7 +962,13 @@
               "CAUSES",
               "CAUSES_CANDIDATE",
               "THEMATICALLY_RELATED",
-              "SUPERSEDES"
+              "SUPERSEDES",
+              "BIOLOGICAL_ANCESTOR_OF",
+              "FOUNDED",
+              "CO_FOUNDED",
+              "COLLABORATED_WITH",
+              "LED",
+              "INSTITUTIONAL_RELATION"
             ]
           },
           "source_id": {
@@ -987,7 +993,8 @@
               "CHRONOLOGICAL",
               "PARTICIPATION",
               "THEMATIC_ONLY",
-              "CO_OCCURRENCE_ONLY"
+              "CO_OCCURRENCE_ONLY",
+              "HISTORICAL_CONTEXT"
             ]
           },
           "source_side": {

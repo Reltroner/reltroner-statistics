@@ -804,7 +804,13 @@
                         "CONFLICTS_WITH",
                         "CAUSES",
                         "CAUSES_CANDIDATE",
-                        "THEMATICALLY_RELATED"
+                        "THEMATICALLY_RELATED",
+                        "BIOLOGICAL_ANCESTOR_OF",
+                        "FOUNDED",
+                        "CO_FOUNDED",
+                        "COLLABORATED_WITH",
+                        "LED",
+                        "INSTITUTIONAL_RELATION"
                       ]
                     },
                     {
@@ -2354,7 +2360,13 @@
                         "CONFLICTS_WITH",
                         "CAUSES",
                         "CAUSES_CANDIDATE",
-                        "THEMATICALLY_RELATED"
+                        "THEMATICALLY_RELATED",
+                        "BIOLOGICAL_ANCESTOR_OF",
+                        "FOUNDED",
+                        "CO_FOUNDED",
+                        "COLLABORATED_WITH",
+                        "LED",
+                        "INSTITUTIONAL_RELATION"
                       ]
                     },
                     {

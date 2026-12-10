@@ -47,6 +47,10 @@ export const CHRONOLOGY_NAMED_MILESTONES: ReadonlyArray<{
   scope: string;
   pattern: RegExp;
 }> = Object.freeze([
+  { entity_id: 'event:first-depeisitian-arrival', label: 'First Depeisitian Arrival', predicate: 'event_date_bac', scope: 'historical_event_date', pattern: /\bFirst Depeisitian Arrival\b/i },
+  { entity_id: 'event:early-cutter-investigation', label: 'Early Cutter Investigation', predicate: 'event_date_bac', scope: 'historical_event_date', pattern: /\bEarly Cutter Investigation\b/i },
+  { entity_id: 'event:cutter-rediscovery', label: 'Cutter Rediscovery', predicate: 'event_date_bac', scope: 'historical_event_date', pattern: /\bCutter Rediscovery\b/i },
+  { entity_id: 'event:first-depeisit-wave', label: 'First Depeisit Wave', predicate: 'event_date_bac', scope: 'historical_event_date', pattern: /\bFirst Depeisit Wave\b/i },
   { entity_id: 'event:origin-of-beluftner', label: 'Origin of Beluftner', predicate: 'event_date_bac', scope: 'historical_event_date', pattern: /\bOrigin\s+of\s+Beluftner\b/i },
   { entity_id: 'event:beluftner-expansion', label: 'Beluftner Expansion', predicate: 'event_date_bac', scope: 'historical_event_date', pattern: /\bBeluftner\s+Expansion\b/i },
   { entity_id: 'event:arrival-of-cosmeilia', label: 'Arrival of Cosmeilia', predicate: 'event_date_bac', scope: 'historical_event_date', pattern: /\bArrival\s+of\s+Cosmeilia\b/i },

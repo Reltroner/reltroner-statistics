@@ -6,7 +6,7 @@ import ImageSlot from '../components/ImageSlot.astro';
 import Notice from '../components/Notice.astro';
 import StatusBadge from '../components/StatusBadge.astro';
 import HistoryExplorer from '../features/history/HistoryExplorer.tsx';
-import { getAnalytics, getContext } from '../lib/data.ts';
+import { getAnalytics, getContext, getCreative } from '../lib/data.ts';
 import { historyView } from '../lib/views.ts';
 import { formatValue } from '../lib/format.ts';
 import { pinnedBlobUrl } from '../domain/source.ts';
@@ -15,6 +15,8 @@ const ctx = getContext();
 const view = historyView();
 const analytics = getAnalytics();
 const coverage = analytics?.history.series ?? [];
+const milestones = getCreative().entities.filter(entity => entity.attributes.historical_record_event === true && entity.historical_bac)
+  .sort((a, b) => b.historical_bac!.start_bac - a.historical_bac!.start_bac);
 ---
 <BaseLayout title="Historical dynamics" description="Asthortera's history from 1010 BAC to Year 0 as discrete canonical anchors and labeled scenarios, with coverage limits stated rather than interpolated away.">
   <PageIntro
@@ -31,6 +33,28 @@ const coverage = analytics?.history.series ?? [];
   >
     <ImageSlot slotId="STATS_HISTORICAL_DYNAMICS" slot="aside" />
   </PageIntro>
+
+  {milestones.length > 0 && (
+    <section class="pb-12" aria-labelledby="stetson-cutter-h">
+      <div class="rs-container">
+        <h2 id="stetson-cutter-h" class="rs-h2">Stetson–Cutter chronology</h2>
+        <ol class="mt-4 space-y-3">
+          {milestones.map((event) => (
+            <li class="rs-card p-4">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-semibold">{event.historical_bac!.label} · {event.name}</span>
+                <StatusBadge status={event.canon_status} />
+              </div>
+              <p class="rs-soft mt-2 break-words">{event.summary}</p>
+              <a class="mt-2 inline-block text-sm underline"
+                href={pinnedBlobUrl(event.source_side === 'remodeling' ? 'remodeling' : 'production', event.commit_sha, event.source_path) + `#L${event.evidence_line}`}>Source for {event.name}</a>
+            </li>
+          ))}
+        </ol>
+        <p class="mt-4"><a class="underline" href="/graph/">Explore the ancestry and relationships in the knowledge graph</a></p>
+      </div>
+    </section>
+  )}
 
   <section class="pb-12">
     <div class="rs-container">
