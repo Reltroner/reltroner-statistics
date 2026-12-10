@@ -1705,7 +1705,10 @@ export const ClosedLoopVerificationArtifactSchema = z.object({
   'closed-loop summary counts must match record statuses',
 );
 
+import { CivilizationArtifactSchema } from './civilization.ts';
+
 export const JSON_SCHEMA_EXPORTS = Object.freeze({
+  'civilization.schema.json': CivilizationArtifactSchema,
   'audit.schema.json': AuditSchema,
   'observations.schema.json': StatisticsDatasetSchema,
   'qa.schema.json': QaReportSchema,

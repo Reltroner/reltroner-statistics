@@ -57,6 +57,10 @@ const anchor = (id: string) => id.replace(':', '-');
                 <div><dt class="text-xs text-ink-3">Currency</dt><dd class="m-0 font-semibold text-ink">{e.fx_code ?? '—'}</dd></div>
               </dl>
               {e.source_document && <p class="mt-4 text-sm"><a href={pinnedBlobUrl('production', ctx.production.commit_sha, e.source_document)}>Source document</a> <span class="text-ink-3">· {e.source_document}</span></p>}
+              <p class="mt-2 flex flex-wrap gap-3 text-sm">
+                <a href={`/statistics/structure?country=${r.id.slice('country:'.length)}#civilization-records`}>Structure records</a>
+                <a href={`/statistics/energy?country=${r.id.slice('country:'.length)}#civilization-records`}>Energy records</a>
+              </p>
             </li>
           );
         })}

@@ -1,0 +1,480 @@
+{
+  "$id": "https://reltroner-statistics.invalid/schemas/civilization.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "reltroner-civilization-artifact.v1"
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "const": "Reltroner/reltroner-studio"
+        },
+        "commit_sha": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}$"
+        }
+      },
+      "required": [
+        "repository",
+        "commit_sha"
+      ],
+      "additionalProperties": false
+    },
+    "countries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "blob_sha": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40}$"
+          },
+          "dataset": {
+            "type": "object",
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "reltroner-civilization-source.v1"
+              },
+              "country_id": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+              },
+              "source": {
+                "type": "object",
+                "properties": {
+                  "dataset_id": {
+                    "type": "string"
+                  },
+                  "dataset_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "file_sha256": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    }
+                  },
+                  "original_language": {
+                    "type": "string"
+                  },
+                  "source_owner": {
+                    "type": "string",
+                    "const": "Reltroner/reltroner-studio"
+                  }
+                },
+                "required": [
+                  "dataset_id",
+                  "dataset_sha256",
+                  "file_sha256",
+                  "original_language",
+                  "source_owner"
+                ],
+                "additionalProperties": false
+              },
+              "metadata": {
+                "type": "object",
+                "properties": {
+                  "dataset_id": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  },
+                  "language": {
+                    "type": "string",
+                    "const": "en"
+                  },
+                  "scope": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "dataset_id",
+                  "version",
+                  "language",
+                  "scope"
+                ],
+                "additionalProperties": {}
+              },
+              "tables": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_]+$"
+                },
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "domain": {
+                      "type": "string",
+                      "enum": [
+                        "species",
+                        "spatial",
+                        "structure",
+                        "energy",
+                        "economy",
+                        "mobility",
+                        "connectivity",
+                        "resources",
+                        "governance",
+                        "security",
+                        "resilience",
+                        "worlds",
+                        "history",
+                        "methodology"
+                      ]
+                    },
+                    "submodel": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                    },
+                    "rows": {
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "decimal": {
+                                  "type": "string",
+                                  "maxLength": 100,
+                                  "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$"
+                                }
+                              },
+                              "required": [
+                                "decimal"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "required": [
+                    "domain",
+                    "submodel",
+                    "rows"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "metric_routes": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "object",
+                  "properties": {
+                    "domain": {
+                      "type": "string",
+                      "enum": [
+                        "species",
+                        "spatial",
+                        "structure",
+                        "energy",
+                        "economy",
+                        "mobility",
+                        "connectivity",
+                        "resources",
+                        "governance",
+                        "security",
+                        "resilience",
+                        "worlds",
+                        "history",
+                        "methodology"
+                      ]
+                    },
+                    "submodel": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                    }
+                  },
+                  "required": [
+                    "domain",
+                    "submodel"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "validation": {
+                "type": "object",
+                "properties": {
+                  "verified_recorded_operand_pairs": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "independent_checks": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "verified_recorded_operand_pairs",
+                  "independent_checks"
+                ],
+                "additionalProperties": false
+              },
+              "ratification_events": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "ratification_id": {
+                      "type": "string"
+                    },
+                    "authorization_id": {
+                      "type": "string",
+                      "const": "RS-IC-MATH-RAT-001"
+                    },
+                    "source_dataset_id": {
+                      "type": "string"
+                    },
+                    "source_dataset_sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "metric_id": {
+                      "type": "string"
+                    },
+                    "model_version": {
+                      "type": "string"
+                    },
+                    "source_pointer": {
+                      "type": "string"
+                    },
+                    "source_status": {
+                      "type": "string",
+                      "const": "DISCOVERY"
+                    },
+                    "effective_status": {
+                      "type": "string",
+                      "const": "DERIVED_RATIFIED"
+                    },
+                    "value_kind": {
+                      "type": "string",
+                      "const": "CONDITIONAL_DESIGN"
+                    },
+                    "unit": {
+                      "type": "string"
+                    },
+                    "decimal_result": {
+                      "type": "string",
+                      "maxLength": 100,
+                      "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$"
+                    },
+                    "period": {
+                      "type": "string"
+                    },
+                    "formula_id": {
+                      "type": "string"
+                    },
+                    "formula_pointer": {
+                      "type": "string"
+                    },
+                    "inputs": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "maxLength": 100,
+                        "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$"
+                      }
+                    },
+                    "dependency_pointers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "checks": {
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "engineering_limit": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ratification_id",
+                    "authorization_id",
+                    "source_dataset_id",
+                    "source_dataset_sha256",
+                    "metric_id",
+                    "model_version",
+                    "source_pointer",
+                    "source_status",
+                    "effective_status",
+                    "value_kind",
+                    "unit",
+                    "decimal_result",
+                    "period",
+                    "formula_id",
+                    "formula_pointer",
+                    "inputs",
+                    "dependency_pointers",
+                    "checks",
+                    "engineering_limit"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "schema_version",
+              "country_id",
+              "source",
+              "metadata",
+              "tables",
+              "metric_routes",
+              "validation",
+              "ratification_events"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "path",
+          "blob_sha",
+          "dataset"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "planetary_sdi": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "blob_sha": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{40}$"
+            },
+            "ledger": {
+              "type": "object",
+              "properties": {
+                "schema_version": {
+                  "type": "string",
+                  "const": "reltroner-planetary-sdi.v1"
+                },
+                "revision": {
+                  "type": "string"
+                },
+                "authority": {
+                  "type": "string"
+                },
+                "cohort": {
+                  "type": "string"
+                },
+                "source_path": {
+                  "type": "string",
+                  "const": "content/places/the-galaxy.md"
+                },
+                "worlds": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "sdi": {
+                        "type": "string",
+                        "pattern": "^(?:0\\.\\d{3}|1\\.000)$"
+                      },
+                      "authority": {
+                        "type": "string",
+                        "enum": [
+                          "NCCM_V6.5",
+                          "CREATOR_RATIFIED"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name",
+                      "sdi",
+                      "authority"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "schema_version",
+                "revision",
+                "authority",
+                "cohort",
+                "source_path",
+                "worlds"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "path",
+            "blob_sha",
+            "ledger"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "source",
+    "countries",
+    "planetary_sdi"
+  ],
+  "additionalProperties": false
+}

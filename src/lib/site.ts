@@ -1,4 +1,10 @@
 /** Route registry and navigation. Every route listed here must exist (verified by route tests). */
+import type { CivilizationDomain } from '../contracts/civilization.ts';
+import { CIVILIZATION_DOMAINS } from '../domain/civilization.ts';
+
+export const CIVILIZATION_PAGES = (Object.keys(CIVILIZATION_DOMAINS) as CivilizationDomain[])
+  .filter((domain) => !['species', 'spatial', 'history', 'methodology'].includes(domain))
+  .map((domain) => ({ domain, href: `/statistics/${domain}`, label: CIVILIZATION_DOMAINS[domain] }));
 
 export interface RouteDef {
   path: string;
@@ -25,6 +31,7 @@ export const ROUTES: readonly RouteDef[] = [
   { path: '/statistics', title: 'Statistical dashboard', section: 'statistics', summary: 'Production canon indicators, distributions and correlations.' },
   { path: '/statistics/species', title: 'Species & ancestry demographics', section: 'statistics', summary: 'Canonical six-category primary ancestry, national percentages and derived populations; distinguish ancestry from biological species.' },
   { path: '/statistics/spatial', title: 'Spatial 3D composition', section: 'statistics', summary: 'Terrestrial land footprints and principal resident habitats with separate denominators and missing geometric volumes.' },
+  ...CIVILIZATION_PAGES.map(({ href, label }): RouteDef => ({ path: href, title: label, section: 'statistics', summary: `Source records, model coverage and provenance for ${label}.` })),
   { path: '/assistant', title: 'Statistics Intelligence Assistant', section: 'statistics', summary: 'Read-only evidence Q&A about statistics, source-grounded worldbuilding, ancestry and spatial composition.' },
   { path: '/statistics/scatter', title: 'Scatter explorer', section: 'statistics', summary: 'Compare any two indicators across nations.' },
   { path: '/statistics/decision-trees', title: 'Supervised decision trees', section: 'statistics', summary: 'Guarded scikit-learn classifier and regressor evaluation with canonical sufficiency gates.' },
@@ -57,13 +64,15 @@ export const SECTION_PAGES: Readonly<Record<SectionId, ReadonlyArray<{ href: str
   overview: [],
   statistics: [
     { href: '/statistics', label: 'Dashboard' },
-    { href: '/statistics/scatter', label: 'Scatter' },
     { href: '/statistics/species', label: 'Species' },
     { href: '/statistics/spatial', label: 'Spatial 3D' },
-    { href: '/assistant', label: 'Ask AI' },
-    { href: '/statistics/decision-trees', label: 'Decision trees' },
+    ...CIVILIZATION_PAGES,
     { href: '/countries', label: 'Countries' },
     { href: '/history', label: 'History' },
+    { href: '/methodology', label: 'Methodology' },
+    { href: '/statistics/scatter', label: 'Scatter' },
+    { href: '/assistant', label: 'Ask AI' },
+    { href: '/statistics/decision-trees', label: 'Decision trees' },
   ],
   calculator: [],
   analysis: [

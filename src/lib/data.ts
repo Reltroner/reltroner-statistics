@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { z } from 'zod';
+import { CivilizationArtifactSchema, type CivilizationArtifact } from '../contracts/civilization.ts';
 import type { CreativeArtifact } from '../domain/creative.ts';
 import type { FindingLifecycleArtifact } from '../domain/lifecycle.ts';
 import type { RemediationEvidenceArtifact } from '../domain/remediation.ts';
@@ -51,6 +52,7 @@ export const getRemediation = () => load<RemediationEvidenceArtifact>('remediati
 export const getPatchProposals = () => load<PatchProposalArtifact>('patch-proposals.json', PatchProposalArtifactSchema, true);
 export const getDecisions = () => load<DecisionArtifact>('decisions.json', DecisionArtifactSchema)!;
 export const getComposition = () => load<Composition>('composition.json', CompositionSchema)!;
+export const getCivilization = () => load<CivilizationArtifact>('civilization.json', CivilizationArtifactSchema, true);
 export const getAnalytics = () => load<Analytics>('analytics.json', AnalyticsSchema, true);
 
 export function getChartSvg(id: string): string | null {

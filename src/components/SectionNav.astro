@@ -1,12 +1,13 @@
 ---
 import { SECTION_PAGES, sectionFor } from '../lib/site.ts';
 const pathname = Astro.url.pathname.replace(/\/+$/, '') || '/';
-const pages = SECTION_PAGES[sectionFor(pathname)];
+const section = sectionFor(pathname);
+const pages = SECTION_PAGES[section];
 const current = pages.findLast((p) => pathname === p.href || pathname.startsWith(`${p.href}/`))?.href;
 ---
 {pages.length > 1 && (
-  <nav aria-label="Section" class="mb-6 overflow-x-auto">
-    <ul class="flex w-max gap-1 rounded-xl border border-line bg-inset p-1">
+  <nav aria-label="Section" class:list={['mb-6', section !== 'statistics' && 'overflow-x-auto']}>
+    <ul class:list={['flex gap-1 rounded-xl border border-line bg-inset p-1', section === 'statistics' ? 'flex-wrap' : 'w-max']}>
       {pages.map((p) => (
         <li>
           <a href={p.href} aria-current={current === p.href ? 'page' : undefined}

@@ -1,5 +1,6 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import CivilizationRecords from '../../components/CivilizationRecords.astro';
 import PageIntro from '../../components/PageIntro.astro';
 import StatTile from '../../components/StatTile.astro';
 import { SpatialExplorer } from '../../features/statistics/CompositionExplorer.tsx';
@@ -59,4 +60,5 @@ const authorityLimit = s.authority === 'PRODUCTION_MAIN'
       </div>
     </div>
   </section>
+  <CivilizationRecords domain="spatial" />
 </BaseLayout>

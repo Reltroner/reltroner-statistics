@@ -1,5 +1,6 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import CivilizationRecords from '../../components/CivilizationRecords.astro';
 import PageIntro from '../../components/PageIntro.astro';
 import StatTile from '../../components/StatTile.astro';
 import { AncestryExplorer } from '../../features/statistics/CompositionExplorer.tsx';
@@ -42,4 +43,5 @@ const largest = [...a.planet.rows].sort((x, y) => y.pct - x.pct)[0]!;
       </div>
     </div>
   </section>
+  <CivilizationRecords domain="species" />
 </BaseLayout>
