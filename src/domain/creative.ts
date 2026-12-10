@@ -14,7 +14,7 @@
 
 import type { EpistemicStatus } from './status.ts';
 import type { PublishedFactAuditCoverage } from './lifecycle.ts';
-import { DEPENDENCY_STATUSES, NARRATIVE_IMPACT_TYPES, traverseImpact, type EdgeType, type GraphSide, type KnowledgeGraph } from './graph.ts';
+import { DEPENDENCY_STATUSES, NARRATIVE_IMPACT_TYPES, PROPAGATION, traverseImpact, type EdgeType, type GraphSide, type KnowledgeGraph } from './graph.ts';
 import { SHA_RE } from './source.ts';
 
 export const NARRATIVE_ENTITY_KINDS = Object.freeze([
@@ -90,6 +90,12 @@ export const NARRATIVE_RELATIONSHIP_TYPES = Object.freeze([
   'CAUSES_CANDIDATE',
   'THEMATICALLY_RELATED',
   'SUPERSEDES',
+  'BIOLOGICAL_ANCESTOR_OF',
+  'FOUNDED',
+  'CO_FOUNDED',
+  'COLLABORATED_WITH',
+  'LED',
+  'INSTITUTIONAL_RELATION',
 ] as const);
 export type NarrativeRelationshipType = (typeof NARRATIVE_RELATIONSHIP_TYPES)[number];
 
@@ -107,6 +113,7 @@ export const CAUSAL_CLASSES = Object.freeze([
   'PARTICIPATION',
   'THEMATIC_ONLY',
   'CO_OCCURRENCE_ONLY',
+  'HISTORICAL_CONTEXT',
 ] as const);
 export type CausalClass = (typeof CAUSAL_CLASSES)[number];
 
@@ -547,7 +554,7 @@ export function transitionProposalStatus(
  * MENTIONS and THEMATICALLY_RELATED never establish plot causality or structural dependency.
  */
 export function isVerifiedNarrativeDependency(type: EdgeType | NarrativeRelationshipType, verification?: RelationshipVerification): boolean {
-  if (type === 'MENTIONS' || type === 'THEMATICALLY_RELATED' || type === 'CAUSES_CANDIDATE' || type === 'PROPOSES_CHANGE_TO' || type === 'SUPERSEDES') {
+  if (type === 'MENTIONS' || type === 'CAUSES_CANDIDATE' || PROPAGATION[type] === 'none') {
     return false;
   }
   if (verification && verification === 'CANDIDATE_HYPOTHESIS') return false;

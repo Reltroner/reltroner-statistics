@@ -23,6 +23,12 @@ export const EDGE_TYPES = Object.freeze([
   'CAUSES',
   'CAUSES_CANDIDATE',
   'THEMATICALLY_RELATED',
+  'BIOLOGICAL_ANCESTOR_OF',
+  'FOUNDED',
+  'CO_FOUNDED',
+  'COLLABORATED_WITH',
+  'LED',
+  'INSTITUTIONAL_RELATION',
 ] as const);
 export type EdgeType = (typeof EDGE_TYPES)[number];
 export const NODE_TYPES = Object.freeze([
@@ -99,6 +105,12 @@ export const EDGE_DESCRIPTIONS: Readonly<Record<EdgeType, string>> = Object.free
   CAUSES: 'Source event or action is explicitly stated in canon to cause the target outcome.',
   CAUSES_CANDIDATE: 'Hypothesized or unverified causal link requiring creator review; never treated as a verified dependency.',
   THEMATICALLY_RELATED: 'Shared philosophical or thematic motif; never treated as plot causality or structural dependency.',
+  BIOLOGICAL_ANCESTOR_OF: 'Source is a documented biological ancestor of the target.',
+  FOUNDED: 'Source is explicitly recognized as the founding father of the target.',
+  CO_FOUNDED: 'Source is explicitly recognized as the official co-founder of the target.',
+  COLLABORATED_WITH: 'Source and target participated in an explicitly documented collaboration.',
+  LED: 'Source led the named historical activity.',
+  INSTITUTIONAL_RELATION: 'Source performed the documented diplomatic, security, or verification role.',
 });
 
 /**
@@ -126,6 +138,12 @@ export const PROPAGATION: Readonly<Record<EdgeType, 'forward' | 'reverse' | 'non
   CAUSES: 'forward',
   CAUSES_CANDIDATE: 'forward',
   THEMATICALLY_RELATED: 'none',
+  BIOLOGICAL_ANCESTOR_OF: 'none',
+  FOUNDED: 'none',
+  CO_FOUNDED: 'none',
+  COLLABORATED_WITH: 'none',
+  LED: 'none',
+  INSTITUTIONAL_RELATION: 'none',
 });
 
 export const DEFAULT_IMPACT_TYPES: readonly EdgeType[] = Object.freeze(['DEFINES', 'DEPENDS_ON', 'DERIVED_FROM', 'REFERENCES']);

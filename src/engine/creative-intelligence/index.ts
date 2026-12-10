@@ -15,9 +15,10 @@ import type { CreativeArtifact, NarrativePassageRef } from '../../domain/creativ
 import type { QaCheck } from '../qa.ts';
 import type { SourceSnapshot } from '../comparator.ts';
 import { canonicalJson } from '../canonical.ts';
-import { readJsonBlob, verifyJsonCitation, verifyPassage, type JsonCitationMode } from '../evidence.ts';
+import { readJsonBlob, readLines, verifyJsonCitation, verifyPassage, type JsonCitationMode } from '../evidence.ts';
 import { sha256Hex } from '../git-objects.ts';
 import { extractNarrativeKnowledge } from './extractor.ts';
+import { CUTTER_RECORD_PATH, parseHistoricalRecord, verifyHistoricalAttribution } from './historical-record.ts';
 import { classifyPreFoundationEventRole, runNarrativeAudit, runNarrativeAuditWithCoverage } from './audit-engine.ts';
 import {
   buildPublishedFactAuditCoverage,
@@ -568,6 +569,7 @@ export async function verifyCreativeEvidence(
   // Collect strictly same-dossier affiliated subject names (e.g. a faction dossier's documented political architect heading)
   // so legitimate dossier-internal actor attribution is preserved without loosening single-endpoint verification.
   const affiliatedNamesByPath = new Map<string, string[]>();
+  const historicalRecords = new Map<SourceSnapshot, ReturnType<typeof parseHistoricalRecord>>();
   for (const e of creative.entities) {
     const heading = typeof e.attributes?.political_architect_heading === 'string' ? e.attributes.political_architect_heading : null;
     if (!heading) continue;
@@ -587,6 +589,23 @@ export async function verifyCreativeEvidence(
     for (const id of [r.source_id, r.target_id]) if (!entityIds.has(id)) violations.push({ code: 'DANGLING_REFERENCE', where: `relationship ${r.id}`, detail: id });
     if (r.source_side === 'remodeling' && r.verification === 'VERIFIED_SOURCE_GROUNDED') violations.push({ code: 'AUTHORITY_PROMOTION', where: `relationship ${r.id}`, detail: 'A remodeling-only relationship is marked source-verified canon' });
     if (r.verification !== 'CANDIDATE_HYPOTHESIS' && (r.type === 'CAUSES_CANDIDATE' || r.causal_class === 'CO_OCCURRENCE_ONLY') && r.type !== 'APPEARS_IN') violations.push({ code: 'UNSUPPORTED_VERIFIED_LINK', where: `relationship ${r.id}`, detail: `${r.type} from a co-occurrence cannot be verified` });
+    if (r.source_path === CUTTER_RECORD_PATH &&
+        (r.causal_class === 'HISTORICAL_CONTEXT' || (r.type === 'PRECEDES' && r.causal_class === 'CHRONOLOGICAL'))) {
+      const snapshot = side(r.source_side) === 'remodeling' ? remodeling : production;
+      let record = historicalRecords.get(snapshot);
+      if (!record) {
+        const lines = await readLines(snapshot, CUTTER_RECORD_PATH);
+        if (lines) {
+          record = parseHistoricalRecord(lines);
+          historicalRecords.set(snapshot, record);
+        }
+      }
+      const matchedMirror = r.source_side !== 'both' || remodeling.entries.get(CUTTER_RECORD_PATH)?.sha === r.blob_sha;
+      if (!record || !matchedMirror || !verifyHistoricalAttribution(r, record)) {
+        violations.push({ code: 'UNSUPPORTED_VERIFIED_LINK', where: `relationship ${r.id}`, detail: 'Historical endpoints or role differ from the pinned table.' });
+      }
+      continue;
+    }
     const causalEval = classifyTemporalVsCausalLink(r);
     if (!causalEval.valid) {
       violations.push({

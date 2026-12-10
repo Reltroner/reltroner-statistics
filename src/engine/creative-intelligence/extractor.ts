@@ -30,6 +30,7 @@ import { findPassage, plainText, readLines, type Passage } from '../evidence.ts'
 import { sha256Hex } from '../git-objects.ts';
 import { parseFrontmatter } from '../markdown.ts';
 import { slug } from '../observations.ts';
+import { CUTTER_ENTITIES, CUTTER_RECORD_PATH, historicalEventId, parseHistoricalRecord } from './historical-record.ts';
 
 export const RVD_PATH = 'content/factions/reltronland-vs-depcutland.md';
 export const HENCHOWAY_PATH = 'content/factions/henchoway.md';
@@ -376,6 +377,66 @@ export async function extractNarrativeKnowledge(input: {
       },
     });
     docEntityByPath.set(file.path, { id: entId, kind: folderKind });
+  }
+
+  const historicalSource = production.entries.has(CUTTER_RECORD_PATH)
+    ? await readDoc(production, CUTTER_RECORD_PATH, 'production') : null;
+  const historicalMirror = remodeling.entries.has(CUTTER_RECORD_PATH)
+    ? await readDoc(remodeling, CUTTER_RECORD_PATH, 'remodeling') : null;
+  if (historicalSource && historicalMirror?.blob_sha === historicalSource.blob_sha) {
+    historicalSource.side = 'both';
+  }
+  for (const doc of [historicalSource, historicalMirror]) {
+    if (!doc || (doc === historicalMirror && historicalSource?.side === 'both')) continue;
+    const record = parseHistoricalRecord(doc.lines);
+    const isProposal = doc.side === 'remodeling';
+    const evidence = (row: { line: number; quote: string }) => ({
+      source_side: doc.side, source_path: doc.path, commit_sha: doc.commit_sha, blob_sha: doc.blob_sha,
+      evidence_line: row.line, evidence_quote: plainText(row.quote),
+    });
+    const eventId = (label: string) => historicalEventId(label, isProposal);
+    const namedEvents = new Map(record.events.map(event => [event.label, eventId(event.label)]));
+    const status = isProposal ? 'PROPOSED' : 'CANON_OBSERVED';
+    const verification = isProposal ? 'DECLARED_PROVENANCE' : 'VERIFIED_SOURCE_GROUNDED';
+    const sourceEntity = (name: string, row: { line: number; quote: string }) => {
+      const event = namedEvents.get(name);
+      if (event) return event;
+      const identity = CUTTER_ENTITIES.get(name);
+      if (!identity) throw new Error(`Unrecognized historical participant at ${doc.path}:${row.line}`);
+      const [kind, key] = identity;
+      const id = `nar:${kind}:${key}`;
+      addEntity({
+        ...evidence(row), id, kind, name, summary: plainText(row.quote),
+        evidence_locator: `${doc.path}#L${row.line}`, historical_bac: null, editorial_updated_at: doc.updated_at,
+        canon_status: status, extraction_confidence: 'EXPLICIT_STRUCTURED', original_terminology: [name],
+        related_country_id: null, attributes: {},
+      });
+      return id;
+    };
+    for (const [index, event] of record.events.entries()) {
+      const id = eventId(event.label);
+      addEntity({
+        ...evidence(event.row), id, kind: 'historical_event', name: event.label, summary: event.description,
+        evidence_locator: `${doc.path}#L${event.row.line}`,
+        historical_bac: { start_bac: event.year, end_bac: event.year, label: `${event.year} BAC` },
+        editorial_updated_at: doc.updated_at, canon_status: status, extraction_confidence: 'EXPLICIT_STRUCTURED',
+        original_terminology: [event.label], related_country_id: null, attributes: { historical_record_event: true },
+      });
+      const previous = record.events[index - 1];
+      if (previous) addRel({
+        ...evidence(previous.row), type: 'PRECEDES', source_id: eventId(previous.label), target_id: id,
+        verification, causal_class: 'CHRONOLOGICAL',
+        rationale: `${previous.year} BAC precedes ${event.year} BAC. Both dates are stated in the source timeline.`,
+      });
+    }
+    for (const edge of record.edges) {
+      const source_id = sourceEntity(edge.source, edge.row);
+      const target_id = sourceEntity(edge.target, edge.row);
+      addRel({
+        ...evidence(edge.row), type: edge.type, source_id, target_id, verification, causal_class: 'HISTORICAL_CONTEXT',
+        rationale: edge.depth ? `${edge.role}. Generational depth: ${edge.depth}.` : `${edge.role}.`,
+      });
+    }
   }
 
   // 4. Concepts the bilateral dossier states in a sentence. Summary and quote are the matched sentence.
