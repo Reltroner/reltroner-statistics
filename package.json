@@ -14,6 +14,7 @@
     "typecheck": "astro check",
     "pipeline": "node scripts/pipeline.ts",
     "verify:baseline": "node scripts/verify-baseline.ts",
+    "verify:fashion-source": "node scripts/verify-fashion-source-parity.ts",
     "schemas": "node scripts/generate-schemas.ts",
     "schemas:check": "node scripts/generate-schemas.ts --check",
     "dev": "astro dev",
