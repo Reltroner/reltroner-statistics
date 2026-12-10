@@ -21,6 +21,20 @@ Production main is never presented as the deployed commit. Remodeling values are
 
 Composition follows the same rule. `/statistics/species` reads primary ancestry from production main (national shares `CANON_OBSERVED`, residents = population × share / 100 `CANON_DERIVED`; primary ancestry is not a species taxonomy). `/statistics/spatial` reads the Spatial 3D records that exist only in remodeling main (creator-ratified there, not published, so `PROPOSED`); surface shares use national land, habitat shares use unique residents, and polygons or km³ volumes stay unassigned. `/assistant` answers deterministically from the published evidence index and labels every statement with its status; its optional generated explanation (`functions/api/assistant.ts`) is off unless the owner configures a provider, server-side secrets and a rate limiter.
 
+## Asthortera v2.8 fashion canon promotion
+
+The creator-ratified qualitative fashion update is sourced from [Remodeling PR #11](https://github.com/Reltroner/reltroner-studio-remodeling/pull/11) and its [passing Canon QA](https://github.com/Reltroner/reltroner-studio-remodeling/actions/runs/48509268826). [Studio PR #31](https://github.com/Reltroner/reltroner-studio/pull/31) is the downstream canon promotion candidate; it must be merged into Studio main before a production refresh is accepted. The regular pipeline already ingests both principle documents and all national Markdown profiles in scope. Fashion descriptions remain qualitative, not invented prevalence observations or a second canon ledger.
+
+For a read-only qualification of the explicitly pinned **candidate** pair (not deployment or merged production proof):
+
+```powershell
+npm run verify:fashion-source -- --production-sha 0c6fccc3257ea62dafad078f9a06f3ef94075063 --remodeling-sha f5976582669f031cf34d347ebefa1e681f150368
+```
+
+The check requires matching Master v2.8, the 19 R entries in the specialized register, and exact national fashion sections derived from the pinned NCCM roster. It reports both source identities and the 21 path/blob pairs and exits nonzero on mismatch. One known local catalog-link adaptation is accepted; other content differences fail this qualification. No percentages are inferred and no source is written. It intentionally qualifies this release pair, not arbitrary future Master versions.
+
+After Studio PR #31 is merged, resolve Studio main and remodeling main through the existing release workflow (or the regular scheduled freshness check), build and verify with its existing gates, and compare the deployed build identifier independently. Do not pin a PR branch as production authority for publication. No changes to deployment or write-back permissions are necessary.
+
 ## How it works
 
 ```text
